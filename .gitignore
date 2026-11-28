@@ -1,0 +1,11 @@
+node_modules/
+dist/
+raw/
+*.lock
+*.tmp-*
+.satoru/config.json
+.satoru/registry.json
+.satoru/events/*.ndjson
+.satoru/projects/*/
+.satoru/session-map.json
+.satoru/spawn-queue.json

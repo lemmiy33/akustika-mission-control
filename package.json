@@ -1,0 +1,19 @@
+{
+  "name": "hikayatsuki-mission-control",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "card": "node scripts/card.mjs",
+    "assets": "node scripts/card.mjs && node scripts/build-assets.mjs",
+    "dev": "node scripts/card.mjs && concurrently -n DAEMON,WEB -c cyan,magenta \"npm --prefix server run dev\" \"npm --prefix web run dev\"",
+    "build": "node scripts/card.mjs && npm --prefix server run typecheck && npm --prefix web run build"
+  },
+  "dependencies": {
+    "sharp": "^0.34.2"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "playwright": "^1.65.1"
+  }
+}

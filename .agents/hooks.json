@@ -1,0 +1,62 @@
+{
+  "hikayatsuki-telemetry": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ../hooks/telemetry.mjs session_start --agy"
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ../hooks/telemetry.mjs prompt --agy"
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "invoke_subagent|Task|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../hooks/telemetry.mjs spawn --agy"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "edit_file|write_file|replace_file_content|write_to_file|multi_replace_file_content|Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../hooks/telemetry.mjs file_touch --agy"
+          }
+        ]
+      },
+      {
+        "matcher": "run_command|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../hooks/telemetry.mjs command --agy"
+          }
+        ]
+      },
+      {
+        "matcher": "send_message",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../hooks/telemetry.mjs agent_ping --agy"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ../hooks/telemetry.mjs idle --agy"
+      }
+    ]
+  }
+}

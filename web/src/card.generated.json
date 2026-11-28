@@ -1,0 +1,68 @@
+{
+  "appName": "Hikayatsuki Mission Control",
+  "uiAccent": "#8b5cf6",
+  "theme": "Naruto and Jujutsu Kaisen ninja team (personal fan project)",
+  "artStyle": "chibi pixel art — crisp 1-pixel dark outline, 2–3 shading tones per colour, limited palette, no gradients, no blur, soft light from the top-left",
+  "officeSetting": "modern tech office at night — charcoal floor tiles, dark walls, warm amber wall lamps, glowing blue monitors, a few green potted plants",
+  "team": [
+    {
+      "name": "satoru",
+      "role": "lead",
+      "worksIn": "command",
+      "character": "Gojo Satoru from Jujutsu Kaisen",
+      "details": "spiky white hair · black blindfold · black high-collar jacket with violet circuit lines · violet"
+    },
+    {
+      "name": "nagato",
+      "role": "product",
+      "worksIn": "command",
+      "character": "Nagato (Pain) from Naruto",
+      "details": "straight red hair covering one side · black cloak with red clouds · ringed purple eyes · red"
+    },
+    {
+      "name": "itachi",
+      "role": "architect",
+      "worksIn": "workspace",
+      "character": "Itachi Uchiha from Naruto",
+      "details": "long black hair in a low ponytail · black cloak with red clouds · red eyes and ninja headband · black and red"
+    },
+    {
+      "name": "sasori",
+      "role": "frontend",
+      "worksIn": "workspace",
+      "character": "Sasori from Naruto",
+      "details": "short messy red hair · black cloak with red clouds · puppet strings from his fingers · crimson"
+    },
+    {
+      "name": "deidara",
+      "role": "qa",
+      "worksIn": "workspace",
+      "character": "Deidara from Naruto",
+      "details": "long blonde hair in a half ponytail covering one eye · black cloak with red clouds · small clay bird · yellow"
+    },
+    {
+      "name": "konan",
+      "role": "docs",
+      "worksIn": "workspace",
+      "character": "Konan from Naruto",
+      "details": "blue-violet hair in a bun with a paper flower · black cloak with red clouds · floating paper butterflies · lavender"
+    },
+    {
+      "name": "kisame",
+      "role": "backend",
+      "worksIn": "server",
+      "character": "Kisame Hoshigaki from Naruto",
+      "details": "spiky dark-blue hair · blue shark-like skin · black cloak with red clouds · big wrapped sword · blue"
+    }
+  ],
+  "rooms": {
+    "briefing": "Briefing Room",
+    "meeting": "Meeting Room",
+    "approval": "Approval Office",
+    "workspace": "Workspace",
+    "command": "Command Center",
+    "server": "Server Room",
+    "pantry": "Pantry",
+    "lounge": "Lounge"
+  }
+}

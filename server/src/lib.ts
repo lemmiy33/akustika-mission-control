@@ -1,0 +1,300 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export interface CardMember {
+  name: string;
+  role: string;
+  worksIn: 'command' | 'workspace' | 'server';
+  character: string;
+  details: string;
+}
+
+export interface MissionCard {
+  appName: string;
+  uiAccent: string;
+  theme?: string;
+  artStyle?: string;
+  officeSetting?: string;
+  team: CardMember[];
+  rooms: Record<string, string>;
+}
+
+export interface ConfigJson {
+  activeProject: string | null;
+}
+
+export interface RegisteredProject {
+  slug: string;
+  name: string;
+  path: string;
+}
+
+export interface RegistryJson {
+  projects: RegisteredProject[];
+}
+
+export type AgentWorkState =
+  | 'idle'
+  | 'working'
+  | 'completed'
+  | 'briefing'
+  | 'meeting'
+  | 'approval'
+  | 'blocked';
+
+export interface AgentBoardEntry {
+  state: AgentWorkState;
+  task: string;
+  say: string;
+  since: string;
+  heartbeat: string;
+  intendedRoom: string | null;
+  voice: string;
+  directiveAt?: string | null;
+}
+
+export interface AgentsFile {
+  agents: Record<string, AgentBoardEntry>;
+}
+
+export interface PlanTask {
+  id: string;
+  title: string;
+  owner: string;
+  files: string[];
+}
+
+export interface PlanFile {
+  status: 'awaiting-approval' | 'approved' | 'changes-requested' | 'rejected';
+  title: string;
+  scope: string;
+  risks: string[];
+  tasks: PlanTask[];
+  note?: string;
+  decidedAt?: string;
+}
+
+export interface ApprovalItem {
+  id: string;
+  title: string;
+  risk: 'low' | 'med' | 'high';
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected' | 'discuss';
+  createdAt: string;
+  decidedAt?: string;
+  note?: string;
+}
+
+export interface ApprovalsFile {
+  approvals: ApprovalItem[];
+}
+
+export interface BoardTask {
+  id: string;
+  title: string;
+  owner: string;
+  status: 'planned' | 'in-progress' | 'review' | 'blocked' | 'done';
+  files?: string[];
+  since?: string;
+  verified?: boolean;
+}
+
+export interface TasksFile {
+  tasks: BoardTask[];
+}
+
+export interface MissionFile {
+  summary: string;
+  updatedAt?: string;
+}
+
+export interface TelemetryEvent {
+  ts: string;
+  agent: string | null;
+  type:
+    | 'session_start'
+    | 'session_end'
+    | 'prompt'
+    | 'idle'
+    | 'spawn'
+    | 'done'
+    | 'file_touch'
+    | 'command'
+    | 'stage'
+    | 'note';
+  project: string | null;
+  payload: Record<string, unknown>;
+}
+
+export function redactSecrets(input: string): string {
+  if (!input || typeof input !== 'string') return '';
+  return input
+    .replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, '[REDACTED]')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]{12,}\b/g, '[REDACTED]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]')
+    .replace(/((?:password|passwd|pwd|secret|api_?key|token)\s*[:=]\s*)([^\s"',;]+)/gi, '$1[REDACTED]')
+    .replace(/\b[A-Fa-f0-9]{40,}\b/g, '[REDACTED]')
+    .replace(/\b[A-Za-z0-9+/]{44,}={0,2}\b/g, '[REDACTED]');
+}
+
+export function redactDeep<T>(value: T): T {
+  if (typeof value === 'string') return redactSecrets(value) as unknown as T;
+  if (Array.isArray(value)) return value.map((v) => redactDeep(v)) as unknown as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = redactDeep(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+export function parseIsoMs(ts?: string | null): number {
+  if (!ts) return 0;
+  const ms = Date.parse(ts);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export function localDateKey(date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function sleepSync(ms: number) {
+  const sab = new SharedArrayBuffer(4);
+  const view = new Int32Array(sab);
+  Atomics.wait(view, 0, 0, ms);
+}
+
+/**
+ * Reads JSON with up to 2 short retries to survive concurrent/torn reads cleanly.
+ */
+export function readJson<T>(filePath: string, fallback: T): T {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      if (!fs.existsSync(filePath)) return fallback;
+      const raw = fs.readFileSync(filePath, 'utf8');
+      if (!raw.trim()) {
+        if (attempt < 2) {
+          sleepSync(20);
+          continue;
+        }
+        return fallback;
+      }
+      return JSON.parse(raw) as T;
+    } catch {
+      if (attempt < 2) sleepSync(25);
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Atomic JSON write: writes a sibling temp file, then renames over target.
+ */
+export function writeJson<T>(filePath: string, data: T): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const sanitized = redactDeep(data);
+  const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(sanitized, null, 2) + '\n', 'utf8');
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    try {
+      fs.renameSync(tmpPath, filePath);
+      return;
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      const retryable = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+      if (!retryable || attempt === 24) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
+      sleepSync(15 + Math.min(40, attempt * 3));
+    }
+  }
+}
+
+/**
+ * Exclusive lockfile update using <file>.lock (wx), retrying up to ~2s;
+ * any lock older than 10s is treated as stale and reclaimed.
+ */
+export function lockedUpdateJson<T>(
+  filePath: string,
+  fallback: T,
+  updater: (current: T) => T
+): T {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const lockPath = `${filePath}.lock`;
+  const deadline = Date.now() + 2500;
+  let fd: number | null = null;
+
+  while (fd === null) {
+    try {
+      fd = fs.openSync(lockPath, 'wx');
+    } catch (err: unknown) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== 'EEXIST') throw err;
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > 10_000) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        // Lock disappeared
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for lock ${lockPath}`);
+      }
+      sleepSync(8);
+    }
+  }
+
+  try {
+    const current = readJson<T>(filePath, fallback);
+    const next = updater(current);
+    writeJson(filePath, next);
+    return next;
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // ignore
+    }
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function appendNdjson(filePath: string, entry: unknown): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const safe = redactDeep(entry);
+  fs.appendFileSync(filePath, JSON.stringify(safe) + '\n', 'utf8');
+}
+
+export function defaultAgentsForCard(card: MissionCard, nowIso = new Date().toISOString()): AgentsFile {
+  const agents: Record<string, AgentBoardEntry> = {};
+  for (const m of card.team) {
+    agents[m.name] = {
+      state: 'idle',
+      task: '',
+      say: '',
+      since: nowIso,
+      heartbeat: nowIso,
+      intendedRoom: null,
+      voice: '',
+      directiveAt: null,
+    };
+  }
+  return { agents };
+}
