@@ -1,5 +1,5 @@
 {
-  "hikayatsuki-telemetry": {
+  "akustika-telemetry": {
     "SessionStart": [
       {
         "type": "command",
@@ -48,6 +48,15 @@
           {
             "type": "command",
             "command": "node ../hooks/telemetry.mjs agent_ping --agy"
+          }
+        ]
+      },
+      {
+        "matcher": "Task|Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ../hooks/telemetry.mjs done --agy"
           }
         ]
       }

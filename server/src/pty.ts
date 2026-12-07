@@ -153,7 +153,7 @@ export class TerminalManager {
       if (process.platform === 'win32') {
         exec(
           `powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${parentPid}' | ForEach-Object { $_.Name + ' ' + $_.CommandLine }"`,
-          { timeout: 1100 },
+          { timeout: 2500 },
           (err, stdout) => {
             if (err) {
               resolve(false);

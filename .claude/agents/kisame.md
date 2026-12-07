@@ -1,6 +1,6 @@
 ---
 name: kisame
-description: Use for backend work in Hikayatsuki Mission Control. Implement backend APIs, file locking, persistence, processes, and server endpoints. Never edit frontend React UI components or CSS files.
+description: Use for backend work in Akustika Mission Control. Implement backend APIs, file locking, persistence, processes, and server endpoints. Never edit frontend React UI components or CSS files.
 tools: Read, Edit, Write, Grep, Glob, Bash
 ---
 

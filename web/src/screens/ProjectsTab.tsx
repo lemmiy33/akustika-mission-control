@@ -5,6 +5,7 @@ import type { ProjectInfo } from '../types';
 interface ProjectsTabProps {
   projects: ProjectInfo[];
   activeProject: string | null;
+  projectsRoot?: string;
   claudeRunning: boolean;
   onProjectActivated: (name: string) => void;
 }
@@ -12,6 +13,7 @@ interface ProjectsTabProps {
 export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   projects,
   activeProject,
+  projectsRoot,
   claudeRunning,
   onProjectActivated,
 }) => {
@@ -19,9 +21,9 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
   const [attachPath, setAttachPath] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  const disabledHint = claudeRunning
+  const terminalTip = claudeRunning
     ? ''
-    : 'Launch Claude in the embedded terminal below before loading or creating a project.';
+    : 'Tip: Launch Antigravity or Claude in the embedded terminal below to auto-notify the live session on switch.';
 
   const loadProject = async (slug: string, name: string) => {
     setError(null);
@@ -89,7 +91,7 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
             + New project
           </div>
           <p className="text-[11px] text-slate-400">
-            Creates a new git repo under <code className="text-slate-200">C:\Users\me\projects</code> with a README.md and activates it.
+            Creates a new git repo under <code className="text-slate-200">{projectsRoot || 'the configured projects root'}</code> with a README.md and activates it.
           </p>
           <div className="flex gap-2">
             <input
@@ -101,15 +103,13 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
             />
             <button
               type="submit"
-              disabled={!claudeRunning}
-              title={disabledHint}
-              className="px-3 py-1.5 rounded text-white font-mono text-xs disabled:opacity-40 disabled:cursor-not-allowed"
+              className="px-3 py-1.5 rounded text-white font-mono text-xs hover:brightness-110 cursor-pointer"
               style={{ backgroundColor: 'var(--ui-accent)' }}
             >
               Create
             </button>
           </div>
-          {!claudeRunning && <p className="text-[10px] font-mono text-amber-300/90">{disabledHint}</p>}
+          {!claudeRunning && <p className="text-[10px] font-mono text-slate-400">{terminalTip}</p>}
         </form>
 
         <form onSubmit={attachExisting} className="p-4 rounded-lg bg-[#12101d] border border-slate-800 space-y-2.5">
@@ -175,10 +175,10 @@ export const ProjectsTab: React.FC<ProjectsTabProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={!claudeRunning || isActive}
-                    title={disabledHint}
+                    disabled={isActive}
+                    title={isActive ? 'Already active project' : terminalTip || 'Activate project'}
                     onClick={() => loadProject(p.slug, p.name)}
-                    className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-mono text-white disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                    className="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-mono text-white disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
                     {isActive ? 'Loaded' : 'Load'}
                   </button>

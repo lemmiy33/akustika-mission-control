@@ -1,9 +1,9 @@
 ---
 trigger: always_on
-description: Hikayatsuki Mission Control squad roster and Mission Control telemetry directives for Antigravity
+description: Akustika Mission Control squad roster and Mission Control telemetry directives for Antigravity
 ---
 
-# Hikayatsuki Mission Control — satoru Lead Team
+# Akustika Mission Control — satoru Lead Team
 
 - Lead agent: **satoru** (`command`)
 - Specialists (pass the member name in `invoke_subagent` `Role` so the Mission Control office moves them to their desk):

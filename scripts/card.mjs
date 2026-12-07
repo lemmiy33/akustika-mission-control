@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -159,9 +160,40 @@ if (!fs.existsSync(CARD_PATH)) {
 const raw = fs.readFileSync(CARD_PATH, 'utf8');
 const parsed = parseCard(raw);
 
-fs.mkdirSync(path.dirname(OUT_PATH), { recursive: true });
-const tmpPath = `${OUT_PATH}.tmp-${process.pid}-${Date.now()}`;
-fs.writeFileSync(tmpPath, JSON.stringify(parsed, null, 2) + '\n', 'utf8');
-fs.renameSync(tmpPath, OUT_PATH);
+function sleepSync(ms) {
+  const sab = new SharedArrayBuffer(4);
+  Atomics.wait(new Int32Array(sab), 0, 0, ms);
+}
+
+function writeJsonAtomic(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {}
+    throw err;
+  }
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    try {
+      fs.renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      const code = err?.code;
+      const retryable = code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+      if (!retryable || attempt === 24) {
+        try {
+          fs.unlinkSync(tmpPath);
+        } catch {}
+        throw err;
+      }
+      sleepSync(15 + Math.min(40, attempt * 3));
+    }
+  }
+}
+
+writeJsonAtomic(OUT_PATH, parsed);
 
 console.log(`[card.mjs] Validated ${parsed.team.length} team members and ${Object.keys(parsed.rooms).length} rooms -> ${path.relative(ROOT, OUT_PATH)}`);

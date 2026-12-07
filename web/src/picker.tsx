@@ -1,6 +1,7 @@
 import React, { StrictMode, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import card from './card.generated.json';
+import { OFFICE_MAP } from './officeAssets';
 import './index.css';
 
 type Mode = 'ROOM' | 'SEAT' | 'DOOR' | 'NODE' | 'CONNECT';
@@ -367,7 +368,7 @@ function PickerApp() {
             className="relative w-full max-w-[1000px] aspect-[4/3] select-none cursor-crosshair border border-slate-700 overflow-hidden"
           >
             <img
-              src="/assets/office/office_full_map.png"
+              src={OFFICE_MAP}
               alt="Office Map"
               draggable={false}
               className="w-full h-full object-fill pointer-events-none"

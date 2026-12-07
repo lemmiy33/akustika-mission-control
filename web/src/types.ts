@@ -97,6 +97,7 @@ export interface MissionBoard {
 
 export interface MissionControlState {
   activeProject: string | null;
+  projectsRoot?: string;
   registry: { projects: ProjectInfo[] };
   board: MissionBoard;
   telemetryStatus: {

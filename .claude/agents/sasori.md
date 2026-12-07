@@ -1,6 +1,6 @@
 ---
 name: sasori
-description: Use for frontend work in Hikayatsuki Mission Control. Build and polish UI components, layout, styling, accessibility, and client state. Never edit backend server routes, database schemas, or infrastructure scripts.
+description: Use for frontend work in Akustika Mission Control. Build and polish UI components, layout, styling, accessibility, and client state. Never edit backend server routes, database schemas, or infrastructure scripts.
 tools: Read, Edit, Write, Grep, Glob, Bash
 ---
 

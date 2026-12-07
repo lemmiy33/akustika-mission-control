@@ -9,3 +9,4 @@ raw/
 .satoru/projects/*/
 .satoru/session-map.json
 .satoru/spawn-queue.json
+.satoru/agent-sessions.json

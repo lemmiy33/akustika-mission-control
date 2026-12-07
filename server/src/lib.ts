@@ -240,17 +240,22 @@ export function lockedUpdateJson<T>(
       fd = fs.openSync(lockPath, 'wx');
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'EEXIST') throw err;
-      try {
-        const stat = fs.statSync(lockPath);
-        if (Date.now() - stat.mtimeMs > 10_000) {
-          fs.unlinkSync(lockPath);
-          continue;
+      // Retry transient Windows delete-pending / sharing errors alongside EEXIST
+      const retryable = code === 'EEXIST' || code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+      if (!retryable) throw err;
+      if (code === 'EEXIST') {
+        try {
+          const stat = fs.statSync(lockPath);
+          if (Date.now() - stat.mtimeMs > 10_000) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          // Lock disappeared
         }
-      } catch {
-        // Lock disappeared
       }
       if (Date.now() >= deadline) {
+        if (code !== 'EEXIST') throw err;
         throw new Error(`Timed out waiting for lock ${lockPath}`);
       }
       sleepSync(8);

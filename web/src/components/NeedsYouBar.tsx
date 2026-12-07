@@ -168,11 +168,22 @@ export const NeedsYouBar: React.FC<NeedsYouBarProps> = ({ plan, approvals, tasks
 
       {/* Plan Approval Modal */}
       {planOpen && plan && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl bg-[#141122] border border-slate-700 rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[88vh]">
+        <div
+          onClick={() => setPlanOpen(false)}
+          className="fixed inset-0 z-[1000] bg-black/75 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl bg-[#141122] border border-slate-700 rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+          >
             <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-[#1a162b]">
               <h3 className="font-mono font-bold text-sm text-white">Plan Approval: {plan.title}</h3>
-              <button type="button" onClick={() => setPlanOpen(false)} className="text-slate-400 hover:text-white">
+              <button
+                type="button"
+                aria-label="Close plan approval"
+                onClick={() => setPlanOpen(false)}
+                className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
@@ -271,11 +282,22 @@ export const NeedsYouBar: React.FC<NeedsYouBarProps> = ({ plan, approvals, tasks
 
       {/* Individual Approval Modal */}
       {activeApproval && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-[#141122] border border-slate-700 rounded-lg overflow-hidden shadow-2xl">
+        <div
+          onClick={() => setActiveApproval(null)}
+          className="fixed inset-0 z-[1000] bg-black/75 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#141122] border border-slate-700 rounded-lg overflow-hidden shadow-2xl"
+          >
             <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-[#1a162b]">
               <h3 className="font-mono font-bold text-sm text-white">{activeApproval.title}</h3>
-              <button type="button" onClick={() => setActiveApproval(null)} className="text-slate-400 hover:text-white">
+              <button
+                type="button"
+                aria-label="Close approval request"
+                onClick={() => setActiveApproval(null)}
+                className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>

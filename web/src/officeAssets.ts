@@ -2,7 +2,7 @@
 import coords from './office-coordinates.json';
 import card from './card.generated.json';
 
-export const OFFICE_MAP = '/assets/office/office_full_map.png';
+export const OFFICE_MAP = '/assets/office/office_full_map.webp';
 
 export interface SpriteSet {
   front: string;

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Converts raw/icon.png into a valid multi-size Windows .ico (raw/app.ico)
- * containing 256x256 and 32x32 PNG-encoded ICO entries.
+ * containing 16x16, 32x32, 48x48, 64x64, 128x128, and 256x256 PNG-encoded ICO entries.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,7 +18,7 @@ if (!fs.existsSync(SRC)) {
   process.exit(0);
 }
 
-const sizes = [32, 256];
+const sizes = [16, 32, 48, 64, 128, 256];
 const images = await Promise.all(
   sizes.map((s) => sharp(SRC).resize(s, s, { kernel: sharp.kernel.nearest }).png().toBuffer())
 );

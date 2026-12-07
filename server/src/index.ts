@@ -33,7 +33,7 @@ const CONFIG_PATH = path.join(SATORU_DIR, 'config.json');
 const REGISTRY_PATH = path.join(SATORU_DIR, 'registry.json');
 const EVENTS_DIR = path.join(SATORU_DIR, 'events');
 const PROJECTS_DIR = path.join(SATORU_DIR, 'projects');
-const PROJECTS_CREATE_ROOT = process.env.PROJECTS_ROOT || 'C:\\Users\\me\\projects';
+const PROJECTS_CREATE_ROOT = process.env.PROJECTS_ROOT || path.dirname(REPO_ROOT);
 const PORT = 4317;
 
 function loadCard(): MissionCard {
@@ -316,6 +316,7 @@ app.get('/api/state', async (_req, res) => {
     config,
     registry: { projects: projectsWithGit },
     activeProject: config.activeProject,
+    projectsRoot: PROJECTS_CREATE_ROOT,
     board,
     telemetryStatus: {
       lastEventTs: evStats.lastEventTs,
@@ -608,7 +609,7 @@ app.post('/api/terminal/inject', async (req, res) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`[daemon] Hikayatsuki server listening at http://127.0.0.1:${PORT}`);
+  console.log(`[daemon] Akustika server listening at http://127.0.0.1:${PORT}`);
 });
 
 const shutdown = () => {

@@ -1,4 +1,4 @@
-# CLAUDE.md — Hikayatsuki Mission Control
+# CLAUDE.md — Akustika Mission Control
 
 Every session working in this repository MUST follow these rules.
 

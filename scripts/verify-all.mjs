@@ -40,15 +40,31 @@ async function waitForUrl(url, timeoutMs = 15000) {
 // Preserve original .satoru state
 const origConfig = fs.readFileSync(path.join(SATORU, 'config.json'), 'utf8');
 const origRegistry = fs.readFileSync(path.join(SATORU, 'registry.json'), 'utf8');
+const todayEventsPath = path.join(SATORU, 'events', `${localDateKey()}.ndjson`);
+const yesterdayEventsPath = path.join(
+  SATORU,
+  'events',
+  `${localDateKey(new Date(Date.now() - 24 * 60 * 60 * 1000))}.ndjson`
+);
+const sessionMapPath = path.join(SATORU, 'session-map.json');
+const spawnQueuePath = path.join(SATORU, 'spawn-queue.json');
+const agentSessionsPath = path.join(SATORU, 'agent-sessions.json');
+const origTodayEvents = fs.existsSync(todayEventsPath) ? fs.readFileSync(todayEventsPath, 'utf8') : null;
+const origYesterdayEvents = fs.existsSync(yesterdayEventsPath) ? fs.readFileSync(yesterdayEventsPath, 'utf8') : null;
+const origSessionMap = fs.existsSync(sessionMapPath) ? fs.readFileSync(sessionMapPath, 'utf8') : null;
+const origSpawnQueue = fs.existsSync(spawnQueuePath) ? fs.readFileSync(spawnQueuePath, 'utf8') : null;
+const origAgentSessions = fs.existsSync(agentSessionsPath) ? fs.readFileSync(agentSessionsPath, 'utf8') : null;
 
 let daemonProc = null;
 let webProc = null;
 let browser = null;
+const demoProjDir = path.join(os.tmpdir(), 'akustika-test-proj');
+const subTranscript = path.join(os.tmpdir(), 'subagent-itachi.jsonl');
+const parentTranscript = path.join(os.tmpdir(), 'parent-satoru.jsonl');
 
 try {
   // --- PART 1: Step 9 Hooks Proof ---
   console.log('[verify] 1. Testing hooks/telemetry.mjs...');
-  const demoProjDir = path.join(os.tmpdir(), 'hikayatsuki-test-proj');
   fs.mkdirSync(demoProjDir, { recursive: true });
   fs.writeFileSync(
     path.join(SATORU, 'registry.json'),
@@ -56,7 +72,6 @@ try {
   );
   fs.writeFileSync(path.join(SATORU, 'config.json'), JSON.stringify({ activeProject: 'test-proj' }, null, 2));
 
-  const subTranscript = path.join(os.tmpdir(), 'subagent-itachi.jsonl');
   fs.writeFileSync(
     subTranscript,
     JSON.stringify({
@@ -65,7 +80,6 @@ try {
     }) + '\n'
   );
 
-  const parentTranscript = path.join(os.tmpdir(), 'parent-satoru.jsonl');
   fs.writeFileSync(
     parentTranscript,
     JSON.stringify({
@@ -144,6 +158,24 @@ try {
     hookEventName: 'SessionStart',
   });
   assert.deepEqual(sOut, {});
+
+  const countTestProjPromptEvents = () => {
+    if (!fs.existsSync(todayEventsPath)) return 0;
+    return fs
+      .readFileSync(todayEventsPath, 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter((ev) => ev && ev.type === 'prompt' && ev.project === 'test-proj').length;
+  };
+
+  const promptEventsBefore = countTestProjPromptEvents();
   const pOut = pipeAgyHook('prompt', {
     conversationId: 'conv-agy-1',
     workspacePaths: [demoProjDir],
@@ -151,31 +183,162 @@ try {
     hookEventName: 'PreInvocation',
   });
   assert.deepEqual(pOut, {});
+  agentsState = JSON.parse(fs.readFileSync(path.join(SATORU, 'projects', 'test-proj', 'agents.json'), 'utf8'));
+  assert.equal(agentsState.agents.satoru.state, 'working');
+  assert.equal(agentsState.agents.satoru.task, 'Review backend API with two specialists');
+  const firstPromptSince = agentsState.agents.satoru.since;
+  const firstPromptHeartbeat = agentsState.agents.satoru.heartbeat;
+
+  await new Promise((r) => setTimeout(r, 20));
+  const pOutDup = pipeAgyHook('prompt', {
+    conversationId: 'conv-agy-1',
+    workspacePaths: [demoProjDir],
+    lastUserInput: 'Review backend API with two specialists',
+    hookEventName: 'PreInvocation',
+  });
+  assert.deepEqual(pOutDup, {});
+  agentsState = JSON.parse(fs.readFileSync(path.join(SATORU, 'projects', 'test-proj', 'agents.json'), 'utf8'));
+  assert.equal(agentsState.agents.satoru.state, 'working');
+  assert.equal(agentsState.agents.satoru.since, firstPromptSince, 'Repeated PreInvocation prompt must preserve satoru.since');
+  assert.ok(
+    Date.parse(agentsState.agents.satoru.heartbeat) >= Date.parse(agentsState.agents.satoru.since),
+    'satoru.heartbeat must be >= satoru.since'
+  );
+  assert.ok(
+    Date.parse(agentsState.agents.satoru.heartbeat) >= Date.parse(firstPromptHeartbeat),
+    'satoru.heartbeat must stay >= initial heartbeat'
+  );
+  const promptEventsAfter = countTestProjPromptEvents();
+  assert.equal(
+    promptEventsAfter - promptEventsBefore,
+    1,
+    'Repeated PreInvocation prompt while working must append only ONE prompt event'
+  );
+
+  const agySubTranscript = path.join(os.tmpdir(), 'agy-sub-deidara.jsonl');
+  fs.writeFileSync(
+    agySubTranscript,
+    [
+      JSON.stringify({
+        step_index: 0,
+        source: 'SYSTEM',
+        type: 'SYSTEM_MESSAGE',
+        content: '[Message] timestamp=2026-12-07T11:40:05Z sender=conv-agy-1 priority=MESSAGE_PRIORITY_HIGH content=Check unit coverage across server and hooks.\n</SYSTEM_MESSAGE>',
+      }),
+      JSON.stringify({
+        step_index: 1,
+        source: 'MODEL',
+        type: 'PLANNER_RESPONSE',
+        content: 'All unit tests passed cleanly.',
+      }),
+    ].join('\n') + '\n'
+  );
+
   const spawnOut = pipeAgyHook('spawn', {
     conversationId: 'conv-agy-1',
     workspacePaths: [demoProjDir],
     hookEventName: 'PreToolUse',
     toolCall: {
       name: 'invoke_subagent',
-      args: { TypeName: 'research', Role: 'deidara - QA Verifier', Prompt: 'Check unit coverage' },
+      args: { TypeName: 'research', Role: 'deidara - QA Verifier', Prompt: 'Check unit coverage across server and hooks.' },
     },
   });
   assert.deepEqual(spawnOut, { decision: 'allow' });
   agentsState = JSON.parse(fs.readFileSync(path.join(SATORU, 'projects', 'test-proj', 'agents.json'), 'utf8'));
   assert.equal(agentsState.agents.deidara.state, 'working', 'Antigravity invoke_subagent Role match sets agent working');
-  const stopOut = pipeAgyHook('idle', {
+
+  // Subagent conversation fires PreInvocation (empty lastUserInput), file_touch, and command:
+  // must keep deidara working, attribute events to deidara, and NEVER overwrite satoru.task!
+  const subPromptOut = pipeAgyHook('prompt', {
+    conversationId: 'conv-agy-sub-1',
+    workspacePaths: [demoProjDir],
+    transcriptPath: agySubTranscript,
+    lastUserInput: '',
+    hookEventName: 'PreInvocation',
+  });
+  assert.deepEqual(subPromptOut, {});
+  const subCmdOut = pipeAgyHook('command', {
+    conversationId: 'conv-agy-sub-1',
+    workspacePaths: [demoProjDir],
+    transcriptPath: agySubTranscript,
+    hookEventName: 'PostToolUse',
+    toolCall: { name: 'run_command', args: { CommandLine: 'npm test' } },
+  });
+  assert.deepEqual(subCmdOut, {});
+  agentsState = JSON.parse(fs.readFileSync(path.join(SATORU, 'projects', 'test-proj', 'agents.json'), 'utf8'));
+  assert.equal(agentsState.agents.deidara.state, 'working', 'Subagent activity must keep deidara working');
+  assert.equal(
+    agentsState.agents.satoru.task,
+    'Review backend API with two specialists',
+    'Subagent PreInvocation must not overwrite lead task'
+  );
+  const lastEvents = fs
+    .readFileSync(todayEventsPath, 'utf8')
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => JSON.parse(l));
+  const lastCmdEvent = [...lastEvents].reverse().find((e) => e.type === 'command' && e.project === 'test-proj');
+  assert.equal(lastCmdEvent?.agent, 'deidara', 'Subagent command event must be attributed to deidara');
+
+  // Parent stops turn to wait for background subagent -> must NOT prematurely mark deidara completed!
+  const parentWaitStopOut = pipeAgyHook('idle', {
     conversationId: 'conv-agy-1',
     workspacePaths: [demoProjDir],
     transcriptPath: agyTranscript,
     fullyIdle: true,
     hookEventName: 'Stop',
   });
-  assert.deepEqual(stopOut, {});
+  assert.deepEqual(parentWaitStopOut, {});
   agentsState = JSON.parse(fs.readFileSync(path.join(SATORU, 'projects', 'test-proj', 'agents.json'), 'utf8'));
-  assert.equal(agentsState.agents.deidara.state, 'completed', 'Antigravity Stop with fullyIdle=true completes spawned specialist');
+  assert.equal(agentsState.agents.deidara.state, 'working', 'Parent Stop must not kill active background subagent');
   assert.equal(agentsState.agents.konan.intendedRoom, 'server', 'Antigravity PLANNER_RESPONSE directive routes agent');
+
+  // Subagent's own Stop fires -> marks deidara completed with closing summary & removes from spawn-queue
+  const subStopOut = pipeAgyHook('idle', {
+    conversationId: 'conv-agy-sub-1',
+    workspacePaths: [demoProjDir],
+    transcriptPath: agySubTranscript,
+    fullyIdle: true,
+    hookEventName: 'Stop',
+  });
+  assert.deepEqual(subStopOut, {});
+  agentsState = JSON.parse(fs.readFileSync(path.join(SATORU, 'projects', 'test-proj', 'agents.json'), 'utf8'));
+  assert.equal(agentsState.agents.deidara.state, 'completed', 'Subagent Stop must mark deidara completed');
+  assert.equal(agentsState.agents.deidara.say, 'All unit tests passed cleanly.');
+  const queueAfterSubStop = JSON.parse(fs.readFileSync(spawnQueuePath, 'utf8'));
+  assert.ok(
+    !queueAfterSubStop.some((q) => q.agent === 'deidara' && q.parentSessionId === 'conv-agy-1'),
+    'Subagent Stop must remove deidara (conv-agy-1) from spawn-queue.json'
+  );
+
+  // Synchronous PostToolUse Task/Agent done still works immediately
+  const spawnOut2 = pipeAgyHook('spawn', {
+    conversationId: 'conv-agy-1',
+    workspacePaths: [demoProjDir],
+    hookEventName: 'PreToolUse',
+    toolCall: {
+      name: 'Agent',
+      args: { subagent_type: 'itachi', description: 'Audit auth boundaries' },
+    },
+  });
+  assert.deepEqual(spawnOut2, { decision: 'allow' });
+  const doneOut2 = pipeAgyHook('done', {
+    conversationId: 'conv-agy-1',
+    workspacePaths: [demoProjDir],
+    hookEventName: 'PostToolUse',
+    toolCall: {
+      name: 'Agent',
+      args: { subagent_type: 'itachi', description: 'Audit auth boundaries' },
+    },
+    toolResponse: { content: 'Audit complete.' },
+  });
+  assert.deepEqual(doneOut2, {});
+  agentsState = JSON.parse(fs.readFileSync(path.join(SATORU, 'projects', 'test-proj', 'agents.json'), 'utf8'));
+  assert.equal(agentsState.agents.itachi.state, 'completed');
+  assert.equal(agentsState.agents.itachi.say, 'Audit complete.');
   fs.rmSync(agyTranscript, { force: true });
-  console.log('[verify] PASS Antigravity Pro hooks (--agy stdout JSON, invoke_subagent Role match, PLANNER_RESPONSE, fullyIdle)');
+  fs.rmSync(agySubTranscript, { force: true });
+  console.log('[verify] PASS Antigravity Pro hooks (--agy prompt dedupe, async subagent tracking & Stop, sync done, PLANNER_RESPONSE)');
 
   // --- PART 2: Start Daemon (4317) + Vite (4316) ---
   console.log('[verify] 2. Starting daemon (4317) and web (4316)...');
@@ -199,6 +362,11 @@ try {
   assert.equal(healthProxy.ok, true, 'Vite /api/health proxy must return {ok:true}');
   console.log('[verify] PASS Step 2 Proxy /api/health ->', healthProxy);
 
+  const expectedProjectsRoot = process.env.PROJECTS_ROOT || path.dirname(ROOT);
+  const stateProxy = await fetch('http://localhost:4316/api/state').then((r) => r.json());
+  assert.equal(stateProxy.projectsRoot, expectedProjectsRoot, 'GET /api/state must return live projectsRoot');
+  console.log('[verify] PASS /api/state projectsRoot ->', stateProxy.projectsRoot);
+
   // --- PART 3: Playwright Live UI Verification ---
   browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport: { width: 1366, height: 860 } });
@@ -212,7 +380,7 @@ try {
   // A. Shell & Office + Step 6 Terminal scrollback across reload
   await page.goto('http://localhost:4316', { waitUntil: 'networkidle' });
   const title = await page.title();
-  assert.equal(title, 'Hikayatsuki Mission Control');
+  assert.equal(title, 'Akustika Mission Control');
   assert.equal(await page.locator('[data-testid="launch-agy"]').count(), 1, 'Launch Antigravity button must exist');
   assert.equal(pageErrors.length, 0, `Expected zero browser console/page errors, got: ${JSON.stringify(pageErrors)}`);
   await page.screenshot({ path: path.join(PROOFS_DIR, '01-shell.png') });
@@ -221,14 +389,34 @@ try {
   const xterm = page.locator('[data-testid="xterm-container"]');
   await xterm.click();
   await page.waitForTimeout(900);
-  await page.keyboard.type('echo HIKAYATSUKI_HELLO');
+  await page.keyboard.type('echo AKUSTIKA_HELLO');
   await page.keyboard.press('Enter');
   await page.waitForTimeout(900);
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForTimeout(900);
   const termText = await page.locator('[data-testid="xterm-container"]').innerText();
-  assert.ok(termText.includes('HIKAYATSUKI_HELLO'), 'Same PTY scrollback must survive reload');
+  assert.ok(termText.includes('AKUSTIKA_HELLO'), 'Same PTY scrollback must survive reload');
   console.log('[verify] PASS Step 6 Embedded Terminal scrollback survived reload');
+
+  // A2. Projects tab live projectsRoot & copy check
+  await page.locator('[data-testid="tab-projects"]').click();
+  await page.locator('text=Registered Projects').waitFor({ timeout: 5000 });
+  const projectsPageText = await page.locator('main').innerText();
+  assert.ok(
+    projectsPageText.includes(expectedProjectsRoot),
+    `Projects tab must include live projectsRoot (${expectedProjectsRoot}), got:\n${projectsPageText}`
+  );
+  assert.ok(
+    !projectsPageText.includes('C:\\Users\\me\\projects'),
+    'Projects tab must NOT contain hardcoded C:\\Users\\me\\projects'
+  );
+  assert.ok(
+    !projectsPageText.includes('Launch Claude in the embedded terminal'),
+    'Projects tab must NOT contain legacy "Launch Claude in the embedded terminal" text'
+  );
+  const createBtn = page.getByRole('button', { name: 'Create' });
+  assert.equal(await createBtn.isEnabled(), true, 'Create project button must remain clickable even without embedded PTY CLI');
+  console.log('[verify] PASS Projects tab displays live projectsRoot, updated copy, and clickable Create button');
 
   // B. Step 4 Picker simulated room/seat/door + export JSON
   await page.goto('http://localhost:4316/picker.html', { waitUntil: 'networkidle' });
@@ -328,7 +516,29 @@ try {
   await page.screenshot({ path: path.join(PROOFS_DIR, '04-real-board.png') });
   const needsBarVisible = await page.locator('[data-testid="needs-you-bar"]').isVisible();
   assert.ok(needsBarVisible, 'Needs-You Bar must appear for pending approval + blocked task');
-  console.log('[verify] PASS Step 11 & 12 Real board routing (satoru->approval, itachi->workspace, deidara->meeting) & Needs-You Bar');
+
+  // Verify Character Profile modal stacks above all walking characters & close button is clickable
+  await page.locator('[data-testid="agent-satoru"]').click();
+  await page.locator('[data-testid="character-profile-modal"]').waitFor({ state: 'visible', timeout: 5000 });
+  const modalOnTop = await page.evaluate(() => {
+    const modal = document.querySelector('[data-testid="character-profile-modal"]');
+    const closeBtn = document.querySelector('[data-testid="close-character-profile"]');
+    if (!modal || !closeBtn) return false;
+    const cRect = closeBtn.getBoundingClientRect();
+    const topAtClose = document.elementFromPoint(cRect.left + cRect.width / 2, cRect.top + cRect.height / 2);
+    if (!topAtClose || !closeBtn.contains(topAtClose)) return false;
+    const agentBtns = Array.from(document.querySelectorAll('[data-testid^="agent-"]'));
+    for (const btn of agentBtns) {
+      const r = btn.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      if (top && btn.contains(top)) return false;
+    }
+    return true;
+  });
+  assert.ok(modalOnTop, 'Character profile modal and close button must stack above all map characters');
+  await page.locator('[data-testid="close-character-profile"]').click();
+  await page.locator('[data-testid="character-profile-modal"]').waitFor({ state: 'detached', timeout: 5000 });
+  console.log('[verify] PASS Step 11 & 12 Real board routing, Needs-You Bar, and character profile modal z-index/clickability');
 
   // E. Step 14 Timeline identical-timestamp paging across two days
   const today = new Date();
@@ -412,7 +622,7 @@ try {
   console.log('[verify] PASS Step 12 Plan 409 conflict guard & approval task seeding');
 
   // G. Step 13 Project Create (201 + 409 duplicate) & Attach
-  const tempProjectsBase = path.join(os.tmpdir(), `hikayatsuki-projects-test-${Date.now()}`);
+  const tempProjectsBase = path.join(os.tmpdir(), `akustika-projects-test-${Date.now()}`);
   fs.mkdirSync(tempProjectsBase, { recursive: true });
   const existingExternalDir = path.join(tempProjectsBase, 'existing-repo');
   fs.mkdirSync(existingExternalDir, { recursive: true });
@@ -442,19 +652,31 @@ try {
   } catch {}
   console.log('[verify] PASS Step 13 Project create (201/409) & attach');
 
-  // Cleanup temp files & restore clean .satoru
-  fs.rmSync(demoProjDir, { recursive: true, force: true });
-  fs.rmSync(path.join(SATORU, 'projects', 'test-proj'), { recursive: true, force: true });
-  fs.rmSync(f1, { force: true });
-  fs.rmSync(f2, { force: true });
-  fs.rmSync(subTranscript, { force: true });
-  fs.rmSync(parentTranscript, { force: true });
   console.log('[verify] ALL CHECKS PASSED!');
 } finally {
-  fs.writeFileSync(path.join(SATORU, 'config.json'), origConfig);
-  fs.writeFileSync(path.join(SATORU, 'registry.json'), origRegistry);
-  fs.rmSync(path.join(SATORU, 'spawn-queue.json'), { force: true });
   if (browser) await browser.close().catch(() => {});
   if (daemonProc) spawnSync('taskkill', ['/PID', String(daemonProc.pid), '/T', '/F'], { stdio: 'ignore' });
   if (webProc) spawnSync('taskkill', ['/PID', String(webProc.pid), '/T', '/F'], { stdio: 'ignore' });
+  for (const dir of [demoProjDir, path.join(SATORU, 'projects', 'test-proj')]) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+    } catch {}
+  }
+  for (const file of [subTranscript, parentTranscript]) {
+    try {
+      fs.rmSync(file, { force: true });
+    } catch {}
+  }
+  fs.writeFileSync(path.join(SATORU, 'config.json'), origConfig);
+  fs.writeFileSync(path.join(SATORU, 'registry.json'), origRegistry);
+  if (origTodayEvents !== null) fs.writeFileSync(todayEventsPath, origTodayEvents);
+  else fs.rmSync(todayEventsPath, { force: true });
+  if (origYesterdayEvents !== null) fs.writeFileSync(yesterdayEventsPath, origYesterdayEvents);
+  else fs.rmSync(yesterdayEventsPath, { force: true });
+  if (origSessionMap !== null) fs.writeFileSync(sessionMapPath, origSessionMap);
+  else fs.rmSync(sessionMapPath, { force: true });
+  if (origSpawnQueue !== null) fs.writeFileSync(spawnQueuePath, origSpawnQueue);
+  else fs.rmSync(spawnQueuePath, { force: true });
+  if (origAgentSessions !== null) fs.writeFileSync(agentSessionsPath, origAgentSessions);
+  else fs.rmSync(agentSessionsPath, { force: true });
 }

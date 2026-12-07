@@ -1,5 +1,5 @@
 === MISSION CARD ===
-APP_NAME: Hikayatsuki Mission Control
+APP_NAME: Akustika Mission Control
 THEME: Naruto and Jujutsu Kaisen ninja team (personal fan project)
 ART_STYLE: chibi pixel art — crisp 1-pixel dark outline, 2–3 shading tones per colour, limited palette, no gradients, no blur, soft light from the top-left
 OFFICE_SETTING: modern tech office at night — charcoal floor tiles, dark walls, warm amber wall lamps, glowing blue monitors, a few green potted plants

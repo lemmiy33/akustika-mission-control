@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Pure-Node cross-platform Claude Code telemetry hook for Hikayatsuki Mission Control.
+ * Pure-Node cross-platform Claude Code telemetry hook for Akustika Mission Control.
  * Never exits non-zero, never writes to stdout, redacts secrets, and uses
  * <file>.lock + atomic tmp->rename writes matching server/src/lib.ts.
  */
@@ -93,15 +93,19 @@ function lockedUpdateJson(filePath, fallback, updater) {
     try {
       fd = fs.openSync(lockPath, 'wx');
     } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
-      try {
-        const stat = fs.statSync(lockPath);
-        if (Date.now() - stat.mtimeMs > 10_000) {
-          fs.unlinkSync(lockPath);
-          continue;
+      const code = err?.code;
+      const retryable = code === 'EEXIST' || code === 'EPERM' || code === 'EACCES' || code === 'EBUSY';
+      if (!retryable) throw err;
+      if (code === 'EEXIST') {
+        try {
+          const stat = fs.statSync(lockPath);
+          if (Date.now() - stat.mtimeMs > 10_000) {
+            fs.unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          // lock released
         }
-      } catch {
-        // lock released
       }
       if (Date.now() >= deadline) return fallback;
       sleepSync(8);
@@ -140,6 +144,114 @@ function stripCodeBlocksAndInlineTicks(text) {
   return text
     .replace(/```[\s\S]*?```/g, '')
     .replace(/`[^`\n]*`/g, '');
+}
+
+function readFirstTranscriptLine(transcriptPath) {
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) return '';
+  let fd = null;
+  try {
+    fd = fs.openSync(transcriptPath, 'r');
+    const buf = Buffer.alloc(65536);
+    const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+    if (bytesRead <= 0) return '';
+    const chunk = buf.toString('utf8', 0, bytesRead);
+    const nl = chunk.indexOf('\n');
+    return nl >= 0 ? chunk.slice(0, nl) : chunk;
+  } catch {
+    return '';
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+  }
+}
+
+function parseSubagentLaunchFromTranscript(transcriptPath) {
+  const firstLine = readFirstTranscriptLine(transcriptPath).trim();
+  if (!firstLine) return null;
+  let content = '';
+  try {
+    const rec = JSON.parse(firstLine);
+    if ((rec.type === 'SYSTEM_MESSAGE' || rec.source === 'SYSTEM') && typeof rec.content === 'string') {
+      content = rec.content;
+    }
+  } catch {
+    // Line 0 exceeded 64KB chunk; fall back to raw substring scan if it starts like a SYSTEM_MESSAGE
+    if (firstLine.includes('"SYSTEM_MESSAGE"') || firstLine.includes('"SYSTEM"')) {
+      content = firstLine.replace(/\\n/g, '\n');
+    }
+  }
+  if (!content) return null;
+  const m = content.match(/\[Message\][^\n]*\bsender=([^\s\]]+)[^\n]*\bcontent=([\s\S]*)/i);
+  if (!m) return null;
+  return {
+    parentSessionId: m[1].trim(),
+    promptBody: m[2].replace(/<\/SYSTEM_MESSAGE>[\s\S]*$/i, '').trim(),
+  };
+}
+
+function resolveAgySessionAgent({ isAgy, sessionId, transcriptPath, teamNames, leadName, queuePath, agentSessionsPath, nowIso }) {
+  if (!isAgy || !sessionId) return leadName;
+
+  const existing = readJson(agentSessionsPath, {});
+  const cached = existing?.[sessionId];
+  if (cached?.agent && teamNames.has(cached.agent)) {
+    return cached.agent;
+  }
+
+  const launch = parseSubagentLaunchFromTranscript(transcriptPath);
+  if (!launch) return leadName;
+
+  const specialists = new Set([...teamNames].filter((n) => n !== leadName));
+  const promptLower = launch.promptBody.toLowerCase();
+  let matched = null;
+
+  // 1. Prefer exact prompt-prefix match from spawn-queue.json (works even if Prompt omits member name)
+  const queue = readJson(queuePath, []);
+  if (Array.isArray(queue) && queue.length > 0) {
+    const reversed = [...queue].reverse();
+    const candidates = [
+      ...reversed.filter((q) => q?.parentSessionId && q.parentSessionId === launch.parentSessionId),
+      ...reversed.filter((q) => !q?.parentSessionId || q.parentSessionId !== launch.parentSessionId),
+    ];
+    for (const q of candidates) {
+      if (!q?.agent || !specialists.has(q.agent)) continue;
+      const needle = String(q.description || '').trim().toLowerCase().slice(0, 48);
+      if (needle.length >= 8 && promptLower.includes(needle)) {
+        matched = q.agent;
+        break;
+      }
+    }
+  }
+
+  // 2. Fallback: match specialist name near start of subagent prompt
+  if (!matched) {
+    matched = resolveTeamAgent(specialists, launch.promptBody.slice(0, 300));
+  }
+
+  if (!matched) return leadName;
+
+  lockedUpdateJson(agentSessionsPath, {}, (cur) => {
+    const next = { ...(cur || {}) };
+    next[sessionId] = {
+      agent: matched,
+      parentSessionId: launch.parentSessionId,
+      active: true,
+      ts: nowIso,
+    };
+    const keys = Object.keys(next);
+    if (keys.length > 200) {
+      keys
+        .sort((a, b) => (Date.parse(next[a]?.ts || '') || 0) - (Date.parse(next[b]?.ts || '') || 0))
+        .slice(0, keys.length - 200)
+        .forEach((k) => delete next[k]);
+    }
+    return next;
+  });
+
+  return matched;
 }
 
 function readLastAssistantText(transcriptPath) {
@@ -288,6 +400,27 @@ function reconcileBoard(projectSlug, card, nowMs) {
   }
 }
 
+function extractToolSummaryText(val) {
+  if (!val) return '';
+  if (typeof val === 'string') return val;
+  if (Array.isArray(val)) {
+    return val
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object' && typeof item.text === 'string') return item.text;
+        return '';
+      })
+      .filter(Boolean)
+      .join(' ');
+  }
+  if (typeof val === 'object') {
+    if (typeof val.text === 'string') return val.text;
+    if (typeof val.content === 'string') return val.content;
+    if (typeof val.output === 'string') return val.output;
+  }
+  return '';
+}
+
 function resolveTeamAgent(teamNames, ...candidates) {
   for (const cand of candidates) {
     const raw = String(cand || '').trim().toLowerCase();
@@ -326,7 +459,12 @@ async function run() {
     setTimeout(() => resolve(data), 1500);
   });
 
-  const payload = stdinRaw.trim() ? JSON.parse(stdinRaw) : {};
+  let payload = {};
+  try {
+    payload = stdinRaw.trim() ? JSON.parse(stdinRaw) : {};
+  } catch {
+    payload = {};
+  }
   const isAgy = isAgyCliFlag || Boolean(payload.hookEventName);
   const agyEventName = payload.hookEventName || (eventArg === 'spawn' ? 'PreToolUse' : '');
 
@@ -357,8 +495,20 @@ async function run() {
     }
 
     const queuePath = path.join(SATORU_DIR, 'spawn-queue.json');
+    const agentSessionsPath = path.join(SATORU_DIR, 'agent-sessions.json');
     const agentsPath = projectSlug ? path.join(SATORU_DIR, 'projects', projectSlug, 'agents.json') : null;
     const approvalsPath = projectSlug ? path.join(SATORU_DIR, 'projects', projectSlug, 'approvals.json') : null;
+    const activeAgent = resolveAgySessionAgent({
+      isAgy,
+      sessionId,
+      transcriptPath,
+      teamNames,
+      leadName,
+      queuePath,
+      agentSessionsPath,
+      nowIso,
+    });
+    const isSubagentSession = activeAgent !== leadName;
 
     if (eventArg === 'spawn') {
       const tcArgs = payload.tool_input || payload.toolCall?.args || {};
@@ -367,7 +517,10 @@ async function run() {
       const desc = redactSecrets(String(tcArgs.description || tcArgs.Prompt || tcArgs.Role || '')).slice(0, 80);
 
       if (agent) {
-        lockedUpdateJson(queuePath, [], (q) => [...(Array.isArray(q) ? q : []), { agent, description: desc, ts: nowIso }]);
+        lockedUpdateJson(queuePath, [], (q) => [
+          ...(Array.isArray(q) ? q : []),
+          { agent, description: desc, ts: nowIso, parentSessionId: sessionId || null },
+        ]);
         if (agentsPath) {
           lockedUpdateJson(agentsPath, defaultAgentsMap(card, nowIso), (cur) => {
             const agents = { ...defaultAgentsMap(card, nowIso).agents, ...(cur.agents || {}) };
@@ -375,6 +528,10 @@ async function run() {
               ...agents[agent],
               state: 'working',
               task: desc,
+              say: '',
+              intendedRoom: null,
+              voice: '',
+              directiveAt: null,
               since: nowIso,
               heartbeat: nowIso,
             };
@@ -408,8 +565,17 @@ async function run() {
     }
 
     if (eventArg === 'done') {
-      const tcArgs = payload.tool_input || payload.toolCall?.args || {};
-      const rawType = String(payload.agent_type || tcArgs.subagent_type || tcArgs.TypeName || tcArgs.Role || '').trim();
+      const doneToolName = String(payload.toolCall?.name || payload.tool_name || '').trim();
+      if (isAgy && doneToolName === 'invoke_subagent') {
+        // Antigravity invoke_subagent is asynchronous; completion fires on the subagent's own Stop hook.
+        return;
+      }
+      const tcArgs =
+        (payload.tool_input && Object.keys(payload.tool_input).length > 0 ? payload.tool_input : null) ||
+        payload.toolCall?.args ||
+        payload.tool_input ||
+        {};
+      const rawType = String(payload.agent_type || tcArgs.subagent_type || tcArgs.Role || tcArgs.TypeName || '').trim();
       if (!rawType) {
         // Phantom SubagentStop from harness — log phantom=true and mutate NO agent state
         appendEvent({
@@ -422,15 +588,26 @@ async function run() {
         return;
       }
 
-      const agent = resolveTeamAgent(teamNames, rawType);
-      // Read closing text ONLY from subagent's own agent_transcript_path (never parent transcript_path)
-      const subText = payload.agent_transcript_path ? readLastAssistantText(payload.agent_transcript_path) : '';
-      const say = redactSecrets(subText.replace(/\s+/g, ' ').trim()).slice(-120);
+      const agent = resolveTeamAgent(teamNames, payload.agent_type, tcArgs.subagent_type, tcArgs.Role, tcArgs.TypeName);
+      // Read closing text ONLY from subagent's own agent_transcript_path (never parent transcript_path),
+      // falling back to toolResponse.content / toolOutput when agent_transcript_path is absent.
+      let say = '';
+      if (payload.agent_transcript_path) {
+        const subText = readLastAssistantText(payload.agent_transcript_path);
+        say = redactSecrets(subText.replace(/\s+/g, ' ').trim()).slice(-120);
+      } else {
+        const fallbackText =
+          extractToolSummaryText(payload.toolResponse?.content) || extractToolSummaryText(payload.toolOutput);
+        say = redactSecrets(fallbackText.replace(/\s+/g, ' ').trim()).slice(0, 120);
+      }
 
       if (agent) {
         lockedUpdateJson(queuePath, [], (q) => {
           const list = Array.isArray(q) ? [...q] : [];
-          const idx = list.findIndex((item) => item.agent === agent);
+          let idx = sessionId
+            ? list.findIndex((item) => item?.agent === agent && item?.parentSessionId === sessionId)
+            : -1;
+          if (idx < 0) idx = list.findIndex((item) => item?.agent === agent);
           if (idx >= 0) list.splice(idx, 1);
           return list;
         });
@@ -460,6 +637,57 @@ async function run() {
     }
 
     if (eventArg === 'idle') {
+      // Antigravity subagent conversation finished -> mark ONLY that specialist completed and emit done!
+      if (isSubagentSession) {
+        const subText = payload.last_assistant_message || lastParentText;
+        const say = redactSecrets(String(subText || '').replace(/\s+/g, ' ').trim()).slice(0, 120);
+
+        let subParentSessionId = null;
+        if (sessionId) {
+          lockedUpdateJson(agentSessionsPath, {}, (cur) => {
+            const next = { ...(cur || {}) };
+            if (next[sessionId]) {
+              subParentSessionId = next[sessionId].parentSessionId || null;
+              next[sessionId] = { ...next[sessionId], active: false, completedAt: nowIso };
+            }
+            return next;
+          });
+        }
+
+        lockedUpdateJson(queuePath, [], (q) => {
+          const list = Array.isArray(q) ? [...q] : [];
+          let idx = subParentSessionId
+            ? list.findIndex((item) => item?.agent === activeAgent && item?.parentSessionId === subParentSessionId)
+            : -1;
+          if (idx < 0) idx = list.findIndex((item) => item?.agent === activeAgent);
+          if (idx >= 0) list.splice(idx, 1);
+          return list;
+        });
+
+        if (agentsPath) {
+          lockedUpdateJson(agentsPath, defaultAgentsMap(card, nowIso), (cur) => {
+            const agents = { ...defaultAgentsMap(card, nowIso).agents, ...(cur.agents || {}) };
+            agents[activeAgent] = {
+              ...agents[activeAgent],
+              state: 'completed',
+              say: say || agents[activeAgent]?.say || 'Completed subtask',
+              since: nowIso,
+              heartbeat: nowIso,
+            };
+            return { agents };
+          });
+        }
+
+        appendEvent({
+          ts: nowIso,
+          agent: activeAgent,
+          type: 'done',
+          project: projectSlug,
+          payload: { say, source: 'agy_subagent_stop' },
+        });
+        return;
+      }
+
       const assistantText = payload.last_assistant_message || lastParentText;
       const cleaned = stripCodeBlocksAndInlineTicks(assistantText);
 
@@ -493,6 +721,22 @@ async function run() {
         }
       }
 
+      const activeSessions = isAgy ? readJson(agentSessionsPath, {}) : {};
+      const activeSubagentNames = new Set(
+        Object.values(activeSessions || {})
+          .filter((s) => s?.active && s?.agent)
+          .map((s) => s.agent)
+      );
+      const currentQueue = isAgy ? readJson(queuePath, []) : [];
+      const recentlySpawnedNames = new Set(
+        (Array.isArray(currentQueue) ? currentQueue : [])
+          .filter((q) => {
+            const qMs = Date.parse(q?.ts || '') || 0;
+            return q?.agent && qMs > 0 && nowMs - qMs < 30 * 60 * 1000;
+          })
+          .map((q) => q.agent)
+      );
+
       if (agentsPath) {
         lockedUpdateJson(agentsPath, defaultAgentsMap(card, nowIso), (cur) => {
           const agents = { ...defaultAgentsMap(card, nowIso).agents, ...(cur.agents || {}) };
@@ -525,11 +769,18 @@ async function run() {
               };
             }
           }
-          // When Antigravity stops fullyIdle=true, close out any lingering working specialists not pinned
+          // When Antigravity stops fullyIdle=true, close out lingering working specialists ONLY if
+          // they do NOT have a live background subagent session or active spawn-queue entry.
           if (isAgy && payload.fullyIdle === true) {
             const pinned = new Set(stageDirectives.map((d) => d.agent));
             for (const [name, entry] of Object.entries(agents)) {
-              if (name !== leadName && entry?.state === 'working' && !pinned.has(name)) {
+              if (
+                name !== leadName &&
+                entry?.state === 'working' &&
+                !pinned.has(name) &&
+                !activeSubagentNames.has(name) &&
+                !recentlySpawnedNames.has(name)
+              ) {
                 agents[name] = {
                   ...entry,
                   state: 'completed',
@@ -544,11 +795,19 @@ async function run() {
         });
       }
 
-      if (isAgy && payload.fullyIdle === true) {
+      if (isAgy && payload.fullyIdle === true && activeSubagentNames.size === 0 && recentlySpawnedNames.size === 0) {
         lockedUpdateJson(queuePath, [], () => []);
       }
 
       for (const d of stageDirectives) {
+        if (d.room === 'done') {
+          lockedUpdateJson(queuePath, [], (q) => {
+            const list = Array.isArray(q) ? [...q] : [];
+            const idx = list.findIndex((item) => item?.agent === d.agent);
+            if (idx >= 0) list.splice(idx, 1);
+            return list;
+          });
+        }
         appendEvent({
           ts: nowIso,
           agent: d.agent,
@@ -604,27 +863,59 @@ async function run() {
     }
 
     if (eventArg === 'prompt') {
+      if (isSubagentSession) {
+        // Subagent PreInvocation heartbeat: keep the specialist working without overwriting lead's task
+        if (agentsPath && projectSlug) {
+          lockedUpdateJson(agentsPath, defaultAgentsMap(card, nowIso), (cur) => {
+            const agents = { ...defaultAgentsMap(card, nowIso).agents, ...(cur.agents || {}) };
+            const curSub = agents[activeAgent];
+            agents[activeAgent] = {
+              ...curSub,
+              state: 'working',
+              since: curSub?.state === 'working' && curSub.since ? curSub.since : nowIso,
+              heartbeat: nowIso,
+            };
+            return { agents };
+          });
+        }
+        return;
+      }
+
       const promptText = payload.prompt || payload.lastUserInput || '';
+      const truncatedTask = redactSecrets(String(promptText)).slice(0, 80);
+      let isDuplicateWorkingPrompt = false;
       if (agentsPath && projectSlug) {
         lockedUpdateJson(agentsPath, defaultAgentsMap(card, nowIso), (cur) => {
           const agents = { ...defaultAgentsMap(card, nowIso).agents, ...(cur.agents || {}) };
-          agents[leadName] = {
-            ...agents[leadName],
-            state: 'working',
-            task: redactSecrets(String(promptText)).slice(0, 80),
-            since: nowIso,
-            heartbeat: nowIso,
-          };
+          const currentLead = agents[leadName];
+          if (currentLead?.state === 'working' && (!truncatedTask || currentLead?.task === truncatedTask)) {
+            isDuplicateWorkingPrompt = true;
+            agents[leadName] = {
+              ...currentLead,
+              heartbeat: nowIso,
+            };
+          } else {
+            agents[leadName] = {
+              ...currentLead,
+              state: 'working',
+              task: truncatedTask || currentLead?.task || '',
+              voice: '',
+              since: nowIso,
+              heartbeat: nowIso,
+            };
+          }
           return { agents };
         });
       }
-      appendEvent({
-        ts: nowIso,
-        agent: leadName,
-        type: 'prompt',
-        project: projectSlug,
-        payload: { prompt: redactSecrets(String(promptText)).slice(0, 120) },
-      });
+      if (!isDuplicateWorkingPrompt && truncatedTask) {
+        appendEvent({
+          ts: nowIso,
+          agent: leadName,
+          type: 'prompt',
+          project: projectSlug,
+          payload: { prompt: redactSecrets(String(promptText)).slice(0, 120) },
+        });
+      }
       return;
     }
 
@@ -635,13 +926,19 @@ async function run() {
       if (agentsPath && projectSlug) {
         lockedUpdateJson(agentsPath, defaultAgentsMap(card, nowIso), (cur) => {
           const agents = { ...defaultAgentsMap(card, nowIso).agents, ...(cur.agents || {}) };
-          if (agents[leadName]) agents[leadName].heartbeat = nowIso;
+          if (agents[activeAgent]) {
+            agents[activeAgent] = {
+              ...agents[activeAgent],
+              state: isSubagentSession ? 'working' : agents[activeAgent].state,
+              heartbeat: nowIso,
+            };
+          }
           return { agents };
         });
       }
       appendEvent({
         ts: nowIso,
-        agent: leadName,
+        agent: activeAgent,
         type: 'file_touch',
         project: projectSlug,
         payload: { tool: toolName, file: redactSecrets(String(filePath)) },
@@ -652,9 +949,22 @@ async function run() {
     if (eventArg === 'command') {
       const tcArgs = payload.tool_input || payload.toolCall?.args || {};
       const cmd = tcArgs.command || tcArgs.CommandLine || '';
+      if (agentsPath && projectSlug) {
+        lockedUpdateJson(agentsPath, defaultAgentsMap(card, nowIso), (cur) => {
+          const agents = { ...defaultAgentsMap(card, nowIso).agents, ...(cur.agents || {}) };
+          if (agents[activeAgent]) {
+            agents[activeAgent] = {
+              ...agents[activeAgent],
+              state: isSubagentSession ? 'working' : agents[activeAgent].state,
+              heartbeat: nowIso,
+            };
+          }
+          return { agents };
+        });
+      }
       appendEvent({
         ts: nowIso,
-        agent: leadName,
+        agent: activeAgent,
         type: 'command',
         project: projectSlug,
         payload: { command: redactSecrets(String(cmd)).slice(0, 120) },

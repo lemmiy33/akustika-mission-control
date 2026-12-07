@@ -505,6 +505,15 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
     }
   }, [anims]);
 
+  useEffect(() => {
+    if (!selectedMember) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedMember(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedMember]);
+
   const lightsOn = demoOn || state.telemetryStatus.liveSession;
   const selectedProfile = selectedMember ? card.team.find((m) => m.name === selectedMember) : null;
   const selectedEvents = selectedMember
@@ -512,9 +521,9 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
     : [];
 
   return (
-    <div className="h-full flex flex-col gap-3">
+    <div className="h-full flex flex-col gap-1.5 min-h-0">
       {!state.activeProject && (
-        <div className="px-3 py-1.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-200 font-mono text-xs flex items-center justify-between">
+        <div className="shrink-0 px-3 py-1 rounded border border-amber-500/40 bg-amber-500/10 text-amber-200 font-mono text-xs flex items-center justify-between">
           <span>No project loaded — switch to Projects to load or create a workspace.</span>
           <span className="text-[11px] text-amber-300/80">
             {lightsOn ? 'Lights ON' : 'Office dark (waiting for session_start)'}
@@ -522,16 +531,65 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
         </div>
       )}
 
-      <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-12 gap-3">
-        {/* Left: Office 4:3 Stage + Ticker */}
-        <div className="xl:col-span-9 flex flex-col gap-2 min-h-0">
-          <div className="flex items-center justify-between px-3 py-1.5 rounded bg-[#12101d] border border-slate-800 text-xs font-mono">
-            <div className="flex items-center gap-3">
-              <span className="text-slate-200 font-semibold">
+      <div className="flex-1 min-h-0 flex gap-2">
+        {/* Left: Compact Team Roster */}
+        <aside className="w-48 xl:w-52 shrink-0 bg-[#12101d] border border-slate-800 rounded-lg p-2 flex flex-col gap-1.5 min-h-0 overflow-y-auto">
+          <h2 className="font-mono font-bold text-[10px] uppercase tracking-wider text-slate-400 px-1">
+            Team Roster ({card.team.length})
+          </h2>
+          <div className="space-y-1.5">
+            {card.team.map((m) => {
+              const sprite = SPRITES[m.name];
+              const entry = state.board.agents?.[m.name];
+              const info = desired[m.name];
+              const st = demoOn ? 'working' : entry?.state || 'idle';
+              const dotCls =
+                st === 'working'
+                  ? 'bg-emerald-400'
+                  : st === 'blocked'
+                    ? 'bg-red-500'
+                    : st === 'completed'
+                      ? 'bg-sky-400'
+                      : 'bg-slate-500';
+
+              return (
+                <button
+                  key={m.name}
+                  type="button"
+                  onClick={() => setSelectedMember(m.name)}
+                  className="w-full text-left flex items-center gap-2 p-1.5 rounded bg-[#0c0a14] border border-slate-800/90 hover:border-slate-600 transition"
+                >
+                  <img
+                    src={sprite?.portrait}
+                    alt={m.name}
+                    className="w-9 h-9 rounded border bg-[#161325] shrink-0"
+                    style={{ imageRendering: 'pixelated', borderColor: sprite?.colour }}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1">
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotCls}`} />
+                      <span className="font-mono font-bold text-xs text-white truncate">{m.name}</span>
+                      <span className="ml-auto text-[10px] font-mono text-slate-400 truncate">{m.role}</span>
+                    </div>
+                    <p className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
+                      {info?.bubble || entry?.task || card.rooms[info?.room as keyof typeof card.rooms] || 'Resting'}
+                    </p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </aside>
+
+        {/* Center: Full-Size Office 4:3 Stage + Compact Ticker */}
+        <div className="flex-1 min-w-0 flex flex-col gap-1.5 min-h-0">
+          <div className="shrink-0 flex items-center justify-between px-2.5 py-1 rounded bg-[#12101d] border border-slate-800 text-xs font-mono">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="text-slate-200 font-semibold truncate">
                 {state.activeProject ? `working on ${state.activeProject}` : 'Standby HQ'}
               </span>
               <span
-                className={`px-1.5 py-0.5 rounded text-[10px] border ${
+                className={`px-1.5 py-0.5 rounded text-[10px] border shrink-0 ${
                   lightsOn
                     ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                     : 'bg-slate-900 border-slate-700 text-slate-400'
@@ -545,23 +603,29 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
               type="button"
               data-testid="demo-toggle"
               onClick={() => setDemoOn((v) => !v)}
-              className={`px-2.5 py-1 rounded text-xs font-mono flex items-center gap-1.5 border transition ${
+              className={`px-2.5 py-0.5 rounded text-xs font-mono flex items-center gap-1.5 border transition shrink-0 ${
                 demoOn
                   ? 'bg-amber-500/25 border-amber-400 text-amber-200'
                   : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
               }`}
             >
               {demoOn ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-              {demoOn ? 'DEMO: ON (Stop)' : 'DEMO'}
+              {demoOn ? 'Stop demo' : 'DEMO'}
             </button>
           </div>
 
-          {/* Office Map Container (1448:1086 exact 4:3) */}
-          <div className="flex-1 min-h-0 flex items-center justify-center bg-[#08070d] border border-slate-800 rounded-lg p-2 overflow-hidden">
+          {/* Office Map Container (exact 4:3 HD stage filling available space) */}
+          <div
+            className="flex-1 min-h-0 flex items-center justify-center bg-[#08070d] border border-slate-800 rounded-lg p-1 overflow-hidden"
+            style={{ containerType: 'size' }}
+          >
             <div
               data-testid="office-stage"
-              className="relative w-full max-h-full aspect-[1448/1086] overflow-hidden rounded border border-slate-800"
-              style={{ maxWidth: 'min(100%, calc((100vh - 280px) * 1.3333))' }}
+              className="relative isolate z-0 overflow-hidden rounded border border-slate-800"
+              style={{
+                width: 'min(100cqw, calc(100cqh * 4 / 3))',
+                height: 'min(100cqh, calc(100cqw * 3 / 4))',
+              }}
             >
               <img
                 src={OFFICE_MAP}
@@ -569,7 +633,7 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
                 draggable={false}
                 className="w-full h-full object-fill select-none transition-[filter] duration-700"
                 style={{
-                  imageRendering: /pixel/i.test(card.artStyle || '') ? 'pixelated' : 'auto',
+                  imageRendering: 'auto',
                   filter: lightsOn ? 'brightness(1) saturate(1)' : 'brightness(0.28) saturate(0.4)',
                 }}
               />
@@ -641,7 +705,7 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
                     {/* Alert Badge (! amber or red) */}
                     {info.badge && (
                       <span
-                        className={`absolute -top-4 right-0 w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center border border-black ${
+                        className={`absolute -top-4 right-0 w-4 h-4 rounded-full text-[10px] font-bold flex items-center justify-center border border-black pointer-events-none ${
                           info.badge.color === 'amber'
                             ? 'bg-amber-400 text-black'
                             : 'bg-red-500 text-white'
@@ -653,7 +717,7 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
 
                     {/* Stale working heartbeat age tag */}
                     {info.staleTag && (
-                      <span className="absolute -top-3 left-0 px-1 rounded bg-slate-900/90 border border-slate-700 text-[9px] font-mono text-amber-300">
+                      <span className="absolute -top-3 left-0 px-1 rounded bg-slate-900/90 border border-slate-700 text-[9px] font-mono text-amber-300 pointer-events-none">
                         {info.staleTag}
                       </span>
                     )}
@@ -664,8 +728,9 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
                         src={src}
                         alt={m.name}
                         draggable={false}
-                        className="h-[64px] w-auto select-none block"
+                        className="w-auto select-none block"
                         style={{
+                          height: 'clamp(56px, 9.5vh, 88px)',
                           imageRendering: 'pixelated',
                           transform: anim.mirrorRight ? 'scaleX(-1)' : undefined,
                           filter: 'drop-shadow(0 4px 3px rgba(0,0,0,0.65))',
@@ -687,7 +752,7 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
           </div>
 
           {/* Team Ticker under map */}
-          <div className="px-3 py-1.5 rounded bg-[#12101d] border border-slate-800 text-[11px] font-mono text-slate-300 flex items-center gap-3 overflow-x-auto whitespace-nowrap">
+          <div className="shrink-0 px-2.5 py-1 rounded bg-[#12101d] border border-slate-800 text-[11px] font-mono text-slate-300 flex items-center gap-3 overflow-x-auto whitespace-nowrap">
             <span className="text-slate-500 uppercase shrink-0">Ticker:</span>
             {events.length === 0 ? (
               <span className="text-slate-500">Quiet office — waiting for Claude Code events</span>
@@ -700,64 +765,19 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
             )}
           </div>
         </div>
-
-        {/* Right: Roster Panel */}
-        <aside className="xl:col-span-3 bg-[#12101d] border border-slate-800 rounded-lg p-3 flex flex-col gap-2 min-h-0 overflow-y-auto">
-          <h2 className="font-mono font-bold text-xs uppercase tracking-wider text-slate-400">
-            Team Roster
-          </h2>
-          <div className="space-y-1.5">
-            {card.team.map((m) => {
-              const sprite = SPRITES[m.name];
-              const entry = state.board.agents?.[m.name];
-              const info = desired[m.name];
-              const st = demoOn ? 'working' : entry?.state || 'idle';
-              const dotCls =
-                st === 'working'
-                  ? 'bg-emerald-400'
-                  : st === 'blocked'
-                    ? 'bg-red-500'
-                    : st === 'completed'
-                      ? 'bg-sky-400'
-                      : 'bg-slate-500';
-
-              return (
-                <button
-                  key={m.name}
-                  type="button"
-                  onClick={() => setSelectedMember(m.name)}
-                  className="w-full text-left flex items-center gap-2.5 p-2 rounded bg-[#0c0a14] border border-slate-800/90 hover:border-slate-600 transition"
-                >
-                  <img
-                    src={sprite?.portrait}
-                    alt={m.name}
-                    className="w-10 h-10 rounded border bg-[#161325] shrink-0"
-                    style={{ imageRendering: 'pixelated', borderColor: sprite?.colour }}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${dotCls}`} />
-                      <span className="font-mono font-bold text-xs text-white truncate">{m.name}</span>
-                      <span className="text-[10px] font-mono text-slate-400">{m.role}</span>
-                      <span className="ml-auto text-[10px] font-mono text-slate-500">
-                        {formatAgo(entry?.heartbeat)}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                      {info?.bubble || entry?.task || card.rooms[info?.room as keyof typeof card.rooms] || 'Resting'}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </aside>
       </div>
 
       {/* Character Detail Modal */}
       {selectedProfile && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg bg-[#141122] border border-slate-700 rounded-lg overflow-hidden shadow-2xl">
+        <div
+          data-testid="character-profile-modal"
+          onClick={() => setSelectedMember(null)}
+          className="fixed inset-0 z-[1000] bg-black/75 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-[#141122] border border-slate-700 rounded-lg overflow-hidden shadow-2xl"
+          >
             <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800 bg-[#1a162b]">
               <div className="flex items-center gap-2">
                 <span
@@ -768,7 +788,13 @@ export const Office: React.FC<OfficeProps> = ({ state, events }) => {
                   {selectedProfile.name} — {selectedProfile.role}
                 </h3>
               </div>
-              <button type="button" onClick={() => setSelectedMember(null)} className="text-slate-400 hover:text-white">
+              <button
+                type="button"
+                aria-label="Close character profile"
+                data-testid="close-character-profile"
+                onClick={() => setSelectedMember(null)}
+                className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>

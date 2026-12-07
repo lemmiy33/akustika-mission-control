@@ -27,6 +27,7 @@ function emptyBoard(): MissionControlState['board'] {
 
 const INITIAL_STATE: MissionControlState = {
   activeProject: null,
+  projectsRoot: undefined,
   registry: { projects: [] },
   board: emptyBoard(),
   telemetryStatus: {
@@ -51,6 +52,7 @@ export function useMissionControl() {
       const data = await res.json();
       setState({
         activeProject: data.activeProject ?? null,
+        projectsRoot: data.projectsRoot,
         registry: data.registry ?? { projects: [] },
         board: data.board ?? emptyBoard(),
         telemetryStatus: data.telemetryStatus ?? { lastEventTs: null, liveSession: false },

@@ -10,7 +10,7 @@ interface TerminalDockProps {
   onStatusHint?: () => void;
 }
 
-const SID_KEY = 'hikayatsuki_terminal_sid';
+const SID_KEY = 'akustika_terminal_sid';
 
 function getOrCreateSid(): string {
   const existing = localStorage.getItem(SID_KEY);
@@ -133,21 +133,30 @@ export const TerminalDock: React.FC<TerminalDockProps> = ({ claudeRunning, onSta
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'input', data: `${cmd}\r` }));
       setTimeout(() => onStatusHint?.(), 800);
+      setTimeout(() => onStatusHint?.(), 2600);
+    } else {
+      setNotice('Terminal connecting — try again in a moment');
+      setTimeout(() => setNotice(null), 2500);
     }
   };
 
   const wakeLead = async () => {
     const lead = card.team[0]?.name || 'lead';
-    const res = await fetch('/api/terminal/inject', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: `Hey ${lead}, check the active project and summarize what we should tackle next.`,
-      }),
-    }).then((r) => r.json());
+    try {
+      const res = await fetch('/api/terminal/inject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: `Hey ${lead}, check the active project and summarize what we should tackle next.`,
+        }),
+      }).then((r) => r.json());
 
-    if (!res.injected) {
-      setNotice(res.reason || `No live agent CLI — tell ${lead} yourself`);
+      if (!res.injected) {
+        setNotice(res.reason || `No live agent CLI — tell ${lead} yourself`);
+        setTimeout(() => setNotice(null), 3500);
+      }
+    } catch {
+      setNotice(`Daemon unreachable — could not wake ${lead}`);
       setTimeout(() => setNotice(null), 3500);
     }
   };
@@ -155,34 +164,34 @@ export const TerminalDock: React.FC<TerminalDockProps> = ({ claudeRunning, onSta
   const leadName = card.team[0]?.name || 'lead';
 
   return (
-    <div className="flex flex-col h-52 bg-[#09080f]">
-      <div className="shrink-0 px-3 py-1.5 bg-[#12101d] border-b border-slate-800/80 flex items-center justify-between gap-2 text-xs font-mono">
-        <div className="flex items-center gap-2">
+    <div className="flex flex-col flex-1 min-h-0 bg-[#09080f] overflow-hidden">
+      <div className="shrink-0 relative z-10 px-2.5 py-1.5 bg-[#12101d] border-b border-slate-800/80 flex flex-col gap-1.5 text-xs font-mono">
+        <div className="flex items-center gap-2 min-w-0">
           <span
-            className={`w-2 h-2 rounded-full ${
+            className={`w-2 h-2 rounded-full shrink-0 ${
               wsState === 'open' ? 'bg-emerald-400' : 'bg-amber-400'
             }`}
           />
-          <span className="text-slate-300">
-            {claudeRunning ? 'Agent CLI active in PTY' : 'Shell ready'}
+          <span className="text-slate-300 truncate text-[11px]">
+            {claudeRunning ? 'TERMINAL · Agent CLI active' : 'TERMINAL · Shell ready'}
           </span>
-          {notice && <span className="text-amber-300 text-[11px]">· {notice}</span>}
+          {notice && <span className="text-amber-300 text-[10px] truncate">· {notice}</span>}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center flex-wrap gap-1.5">
           <button
             type="button"
             data-testid="launch-agy"
             onClick={() => launchAgentCli('agy')}
-            className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 flex items-center gap-1"
+            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-[11px] flex items-center gap-1"
           >
             <Play className="w-3 h-3" style={{ color: 'var(--ui-accent)' }} />
-            Launch Antigravity
+            Antigravity
           </button>
           <button
             type="button"
             data-testid="launch-claude"
             onClick={() => launchAgentCli('claude')}
-            className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 flex items-center gap-1"
+            className="px-2 py-1 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-slate-200 text-[11px] flex items-center gap-1"
             title="Launch Claude Code CLI if installed"
           >
             Claude
@@ -190,7 +199,7 @@ export const TerminalDock: React.FC<TerminalDockProps> = ({ claudeRunning, onSta
           <button
             type="button"
             onClick={wakeLead}
-            className="px-2.5 py-1 rounded text-white flex items-center gap-1"
+            className="ml-auto px-2 py-1 rounded text-white text-[11px] flex items-center gap-1"
             style={{ backgroundColor: 'var(--ui-accent)' }}
           >
             <Sparkles className="w-3 h-3" />
@@ -198,7 +207,7 @@ export const TerminalDock: React.FC<TerminalDockProps> = ({ claudeRunning, onSta
           </button>
         </div>
       </div>
-      <div ref={containerRef} data-testid="xterm-container" className="flex-1 min-h-0 px-2 py-1" />
+      <div ref={containerRef} data-testid="xterm-container" className="flex-1 min-h-0 overflow-hidden px-2 py-1" />
     </div>
   );
 };

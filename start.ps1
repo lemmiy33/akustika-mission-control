@@ -50,4 +50,4 @@ for ($i = 0; $i -lt 50; $i++) {
 if (-not $env:NO_BROWSER) {
   Start-Process 'http://localhost:4316'
 }
-Write-Host '[start] Hikayatsuki Mission Control is ready at http://localhost:4316'
+Write-Host '[start] Akustika Mission Control is ready at http://localhost:4316'
