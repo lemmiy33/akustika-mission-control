@@ -1,6 +1,6 @@
 # Akustika Mission Control
 
-A live, card-driven mission control dashboard that mirrors real [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and Antigravity CLI sessions through telemetry hooks. Agents move across an interactive 4:3 office map, surface plans and approval gates, and stream live terminal and event timelines without simulating fake agent activity.
+A live, anime card-driven mission control dashboard that mirrors real [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and Antigravity CLI sessions through telemetry hooks. Agents move across an interactive 4:3 office map, surface plans and approval gates, and stream live terminal and event timelines without simulating fake agent activity.
 
 ## Architecture
 
