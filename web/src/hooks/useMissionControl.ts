@@ -22,6 +22,7 @@ function emptyBoard(): MissionControlState['board'] {
     plan: null,
     approvals: [],
     mission: { summary: '' },
+    usage: null,
   };
 }
 

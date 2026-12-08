@@ -100,13 +100,33 @@ export interface BoardTask {
   verified?: boolean;
 }
 
+export interface ArchivedSprint {
+  archivedAt: string;
+  planTitle?: string;
+  tasks: BoardTask[];
+}
+
 export interface TasksFile {
   tasks: BoardTask[];
+  archived?: ArchivedSprint[];
 }
 
 export interface MissionFile {
   summary: string;
   updatedAt?: string;
+}
+
+export interface TokenUsageFile {
+  model: string | null;
+  contextTokens: number;
+  contextWindow: number;
+  totalInputTokens: number;
+  totalCacheReadTokens: number;
+  totalCacheCreationTokens?: number;
+  totalOutputTokens: number;
+  steps: number;
+  sessionId: string | null;
+  updatedAt: string;
 }
 
 export interface TelemetryEvent {
@@ -302,4 +322,52 @@ export function defaultAgentsForCard(card: MissionCard, nowIso = new Date().toIS
     };
   }
   return { agents };
+}
+
+export function seedTasksFromPlan(
+  current: TasksFile,
+  plan: PlanFile,
+  nowIso = new Date().toISOString()
+): TasksFile {
+  const existingTasks = Array.isArray(current?.tasks) ? current.tasks : [];
+  const doneTasks: BoardTask[] = [];
+  const activeTasks: BoardTask[] = [];
+
+  for (const task of existingTasks) {
+    if (task.status === 'done') {
+      doneTasks.push(task);
+    } else {
+      activeTasks.push(task);
+    }
+  }
+
+  let nextArchived = current?.archived;
+  if (doneTasks.length > 0) {
+    const priorArchived = Array.isArray(current?.archived) ? current.archived : [];
+    const entry: ArchivedSprint = {
+      archivedAt: nowIso,
+      ...(plan.title ? { planTitle: plan.title } : {}),
+      tasks: doneTasks,
+    };
+    nextArchived = [...priorArchived, entry];
+  }
+
+  const byId = new Map<string, BoardTask>(activeTasks.map((t) => [t.id, t]));
+  for (const pt of plan.tasks || []) {
+    if (!byId.has(pt.id)) {
+      byId.set(pt.id, {
+        id: pt.id,
+        title: pt.title,
+        owner: pt.owner,
+        status: 'planned',
+        files: pt.files,
+        since: nowIso,
+        verified: false,
+      });
+    }
+  }
+
+  return nextArchived !== undefined
+    ? { tasks: Array.from(byId.values()), archived: nextArchived }
+    : { tasks: Array.from(byId.values()) };
 }

@@ -15,12 +15,14 @@ import {
   type RegistryJson,
   type TasksFile,
   type TelemetryEvent,
+  type TokenUsageFile,
   defaultAgentsForCard,
   localDateKey,
   lockedUpdateJson,
   parseIsoMs,
   readJson,
   redactSecrets,
+  seedTasksFromPlan,
   writeJson,
 } from './lib.js';
 import { TerminalManager } from './pty.js';
@@ -97,6 +99,7 @@ function readProjectBoard(slug: string | null, card: MissionCard) {
       plan: null as PlanFile | null,
       approvals: [],
       mission: { summary: '' } as MissionFile,
+      usage: null as TokenUsageFile | null,
     };
   }
   const dir = projectDir(slug);
@@ -105,6 +108,7 @@ function readProjectBoard(slug: string | null, card: MissionCard) {
   const planFile = readJson<PlanFile | null>(path.join(dir, 'plan.json'), null);
   const approvalsFile = readJson<ApprovalsFile>(path.join(dir, 'approvals.json'), { approvals: [] });
   const missionFile = readJson<MissionFile>(path.join(dir, 'mission.json'), { summary: '' });
+  const usageFile = readJson<TokenUsageFile | null>(path.join(dir, 'usage.json'), null);
 
   // Ensure every card member exists in agents map
   const mergedAgents = { ...defaultAgentsForCard(card).agents, ...(agentsFile.agents || {}) };
@@ -114,6 +118,7 @@ function readProjectBoard(slug: string | null, card: MissionCard) {
     plan: planFile,
     approvals: approvalsFile.approvals || [],
     mission: missionFile,
+    usage: usageFile,
   };
 }
 
@@ -483,8 +488,18 @@ app.post('/api/plan/decision', async (req, res) => {
   }
 
   const nowIso = new Date().toISOString();
+  let wasAlreadyApproved = false;
   const updated = lockedUpdateJson<PlanFile | null>(planPath, existing, (cur) => {
     if (!cur) return cur;
+    if (decision === 'approved' && cur.status === 'approved') {
+      wasAlreadyApproved = true;
+      return {
+        ...cur,
+        ...(note ? { note } : {}),
+        decidedAt: cur.decidedAt || nowIso,
+      };
+    }
+    wasAlreadyApproved = false;
     return {
       ...cur,
       status: decision,
@@ -493,26 +508,12 @@ app.post('/api/plan/decision', async (req, res) => {
     };
   });
 
-  // Seed planned tasks into tasks.json when approved
-  if (decision === 'approved' && updated?.tasks?.length) {
+  // Seed planned tasks into tasks.json when approved (idempotent on duplicate approvals)
+  if (decision === 'approved' && !wasAlreadyApproved && updated?.tasks?.length) {
     const tasksPath = path.join(projectDir(slug), 'tasks.json');
-    lockedUpdateJson<TasksFile>(tasksPath, { tasks: [] }, (cur) => {
-      const byId = new Map(cur.tasks.map((t) => [t.id, t]));
-      for (const pt of updated.tasks) {
-        if (!byId.has(pt.id)) {
-          byId.set(pt.id, {
-            id: pt.id,
-            title: pt.title,
-            owner: pt.owner,
-            status: 'planned',
-            files: pt.files,
-            since: nowIso,
-            verified: false,
-          });
-        }
-      }
-      return { tasks: Array.from(byId.values()) };
-    });
+    lockedUpdateJson<TasksFile>(tasksPath, { tasks: [] }, (cur) =>
+      seedTasksFromPlan(cur, updated, nowIso)
+    );
   }
 
   const card = loadCard();
@@ -580,7 +581,8 @@ app.post('/api/tasks/update', (req, res) => {
   const tasksPath = path.join(projectDir(slug), 'tasks.json');
   const nowIso = new Date().toISOString();
   const updated = lockedUpdateJson<TasksFile>(tasksPath, { tasks: [] }, (cur) => ({
-    tasks: cur.tasks.map((t) =>
+    ...cur,
+    tasks: (cur.tasks || []).map((t) =>
       t.id === id
         ? {
             ...t,

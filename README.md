@@ -4,10 +4,10 @@ A live, anime card-driven mission control dashboard that mirrors real [Claude Co
 
 ## Architecture
 
-- **`web/` (port `4316`)** — Vite + React + TypeScript + Tailwind CSS v4 frontend. Serves the live office canvas, project/brief/tasks/decisions/timeline tabs, embedded xterm.js terminal, and coordinate picker (`picker.html`). Proxies `/api` and `/pty` (WebSocket) to the daemon.
+- **`web/` (port `4316`)** — Vite + React + TypeScript + Tailwind CSS v4 frontend. Serves the live office canvas, live HUD token usage bar, project/brief/tasks/decisions/timeline tabs, right-docked embedded xterm.js terminal, and coordinate picker (`picker.html`). Proxies `/api` and `/pty` (WebSocket) to the daemon.
 - **`server/` (port `4317`)** — Node + Express + `ws` + `node-pty` + `chokidar` daemon listening on `127.0.0.1:4317` (CORS pinned to `http://localhost:4316`). Owns the embedded PTY session, performs atomic locked JSON updates, watches `.satoru/` for changes, and pushes live updates to the browser over SSE (`/api/stream`).
-- **`.satoru/`** — The sole runtime state directory. Stores `config.json`, `registry.json`, `session-map.json`, `spawn-queue.json`, daily NDJSON event logs (`events/YYYY-MM-DD.ndjson`), and per-project state under `projects/<slug>/` (`agents.json`, `tasks.json`, `plan.json`, `approvals.json`, `mission.json`).
-- **`hooks/telemetry.mjs`** — Pure-Node cross-platform hook script invoked by Claude Code (`.claude/settings.json`) and Antigravity CLI (`.agents/hooks.json` via `--agy`). Captures lifecycle, prompt, subagent spawn/completion, file touch, command, and stop events, parses `🎬` stage directives and `🔔 approval:` requests (ignoring code blocks/inline ticks), redacts secrets, and writes atomically to `.satoru/`.
+- **`.satoru/`** — The sole runtime state directory. Stores `config.json`, `registry.json`, `session-map.json`, `spawn-queue.json`, daily NDJSON event logs (`events/YYYY-MM-DD.ndjson`), and per-project state under `projects/<slug>/` (`agents.json`, `tasks.json`, `plan.json`, `approvals.json`, `mission.json`, `usage.json`).
+- **`hooks/telemetry.mjs`** — Pure-Node cross-platform hook script invoked by Claude Code (`.claude/settings.json`) and Antigravity CLI (`.agents/hooks.json` via `--agy`). Captures lifecycle, prompt, subagent spawn/completion, file touch, command, stop, and real transcript token usage events, parses `🎬` stage directives and `🔔 approval:` requests (ignoring code blocks/inline ticks), redacts secrets, and writes atomically to `.satoru/`.
 
 ## Quick Start & Stop
 

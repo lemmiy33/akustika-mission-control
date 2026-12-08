@@ -87,12 +87,26 @@ export interface TelemetryEvent {
   cursor?: string;
 }
 
+export interface TokenUsage {
+  model: string | null;
+  contextTokens: number;
+  contextWindow: number;
+  totalInputTokens: number;
+  totalCacheReadTokens: number;
+  totalCacheCreationTokens?: number;
+  totalOutputTokens: number;
+  steps: number;
+  sessionId: string | null;
+  updatedAt: string;
+}
+
 export interface MissionBoard {
   agents: Record<string, AgentBoardEntry>;
   tasks: BoardTask[];
   plan: PlanFile | null;
   approvals: ApprovalItem[];
   mission: { summary: string; updatedAt?: string };
+  usage: TokenUsage | null;
 }
 
 export interface MissionControlState {

@@ -288,6 +288,113 @@ function readLastAssistantText(transcriptPath) {
   return '';
 }
 
+function inferContextWindow(model) {
+  const m = String(model || '').toLowerCase();
+  if (!m) return 200_000;
+  if (m.includes('gemini')) return 1_000_000;
+  if (m.includes('1m') || m.includes('[1m]')) return 1_000_000;
+  if (m.includes('claude')) return 200_000;
+  if (m.includes('gpt-5') || m.includes('gpt-4.1')) return 1_000_000;
+  return 200_000;
+}
+
+function readTranscriptUsage(transcriptPath) {
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) return null;
+  try {
+    const lines = fs.readFileSync(transcriptPath, 'utf8').split(/\r?\n/);
+    let model = '';
+    let contextTokens = 0;
+    let totalInputTokens = 0;
+    let totalCacheReadTokens = 0;
+    let totalCacheCreationTokens = 0;
+    let totalOutputTokens = 0;
+    let steps = 0;
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) continue;
+      let rec;
+      try {
+        rec = JSON.parse(trimmed);
+      } catch {
+        continue;
+      }
+
+      // Antigravity JSONL schema (PLANNER_RESPONSE with top-level token fields)
+      if (
+        rec.type === 'PLANNER_RESPONSE' &&
+        (typeof rec.input_tokens === 'number' || typeof rec.output_tokens === 'number')
+      ) {
+        const inp = Number(rec.input_tokens) || 0;
+        const cacheRead = Number(rec.cache_read_tokens) || 0;
+        const cacheCreate = Number(rec.cache_creation_tokens) || 0;
+        const out = Number(rec.output_tokens) || 0;
+        if (typeof rec.model === 'string' && rec.model) model = rec.model;
+        totalInputTokens += inp;
+        totalCacheReadTokens += cacheRead;
+        totalCacheCreationTokens += cacheCreate;
+        totalOutputTokens += out;
+        contextTokens = inp + cacheRead + cacheCreate;
+        steps += 1;
+        continue;
+      }
+
+      // Claude Code JSONL schema (assistant message.usage)
+      if (rec.type === 'assistant' && rec.message && rec.message.usage) {
+        const u = rec.message.usage;
+        const inp = Number(u.input_tokens) || 0;
+        const cacheRead = Number(u.cache_read_input_tokens) || 0;
+        const cacheCreate = Number(u.cache_creation_input_tokens) || 0;
+        const out = Number(u.output_tokens) || 0;
+        if (typeof rec.message.model === 'string' && rec.message.model) model = rec.message.model;
+        totalInputTokens += inp;
+        totalCacheReadTokens += cacheRead;
+        totalCacheCreationTokens += cacheCreate;
+        totalOutputTokens += out;
+        contextTokens = inp + cacheRead + cacheCreate;
+        steps += 1;
+      }
+    }
+
+    if (steps === 0) return null;
+    const contextWindow = inferContextWindow(model);
+    return {
+      model: model || null,
+      contextTokens,
+      contextWindow,
+      totalInputTokens,
+      totalCacheReadTokens,
+      totalCacheCreationTokens,
+      totalOutputTokens,
+      steps,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function syncTranscriptUsage({ transcriptPath, projectSlug, sessionId, nowIso }) {
+  if (!projectSlug || !transcriptPath) return;
+  const usage = readTranscriptUsage(transcriptPath);
+  if (!usage) return;
+  const usagePath = path.join(SATORU_DIR, 'projects', projectSlug, 'usage.json');
+  const existing = readJson(usagePath, null);
+  if (
+    existing &&
+    existing.sessionId === (sessionId || null) &&
+    existing.steps === usage.steps &&
+    existing.contextTokens === usage.contextTokens &&
+    existing.totalOutputTokens === usage.totalOutputTokens
+  ) {
+    return;
+  }
+  lockedUpdateJson(usagePath, null, () => ({
+    ...usage,
+    sessionId: sessionId || null,
+    updatedAt: nowIso,
+  }));
+}
+
 function defaultAgentsMap(card, nowIso) {
   const agents = {};
   for (const m of card.team || []) {
@@ -509,6 +616,10 @@ async function run() {
       nowIso,
     });
     const isSubagentSession = activeAgent !== leadName;
+
+    if (!isSubagentSession) {
+      syncTranscriptUsage({ transcriptPath, projectSlug, sessionId, nowIso });
+    }
 
     if (eventArg === 'spawn') {
       const tcArgs = payload.tool_input || payload.toolCall?.args || {};

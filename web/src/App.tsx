@@ -15,6 +15,7 @@ import {
 import card from './card.generated.json';
 import { NeedsYouBar } from './components/NeedsYouBar';
 import { TerminalDock } from './components/TerminalDock';
+import { TokenUsageBar } from './components/TokenUsageBar';
 import { useMissionControl } from './hooks/useMissionControl';
 import { SPRITES } from './officeAssets';
 import { BriefTab } from './screens/BriefTab';
@@ -131,6 +132,7 @@ export function App() {
               {toast}
             </span>
           )}
+          <TokenUsageBar usage={state.board.usage} />
           <span className={sseConnected ? 'text-emerald-400' : 'text-slate-500'}>
             {sseConnected ? 'LIVE' : 'OFF'}
           </span>
