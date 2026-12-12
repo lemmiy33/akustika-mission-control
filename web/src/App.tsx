@@ -132,7 +132,11 @@ export function App() {
               {toast}
             </span>
           )}
-          <TokenUsageBar usage={state.board.usage} />
+          <TokenUsageBar
+            usage={state.board.usage}
+            claudeRunning={terminalStatus.claudeRunning}
+            onRefresh={refreshState}
+          />
           <span className={sseConnected ? 'text-emerald-400' : 'text-slate-500'}>
             {sseConnected ? 'LIVE' : 'OFF'}
           </span>

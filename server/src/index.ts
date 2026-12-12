@@ -8,17 +8,23 @@ import cors from 'cors';
 import express from 'express';
 import {
   type ApprovalsFile,
+  type AvailableModel,
   type ConfigJson,
   type MissionCard,
   type MissionFile,
+  type ModelsOverview,
   type PlanFile,
   type RegistryJson,
   type TasksFile,
   type TelemetryEvent,
   type TokenUsageFile,
   defaultAgentsForCard,
+  inferModelGroup,
+  isValidModelId,
   localDateKey,
   lockedUpdateJson,
+  parseAgyModelsOutput,
+  parseAgyUsageJson,
   parseIsoMs,
   readJson,
   redactSecrets,
@@ -47,12 +53,107 @@ function loadCard(): MissionCard {
   });
 }
 
-function execFileAsync(cmd: string, args: string[], cwd: string): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+function execFileAsync(
+  cmd: string,
+  args: string[],
+  cwd: string,
+  timeoutMs = 4000
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    execFile(cmd, args, { cwd, timeout: 4000 }, (err, stdout, stderr) => {
+    execFile(cmd, args, { cwd, timeout: timeoutMs }, (err, stdout, stderr) => {
       resolve({ ok: !err, stdout: stdout?.toString() || '', stderr: stderr?.toString() || '' });
     });
   });
+}
+
+const MODELS_CACHE_TTL_MS = 60_000;
+let modelsCliCache: { fetchedAtMs: number; overview: ModelsOverview } | null = null;
+
+function mergeSessionModels(baseModels: AvailableModel[]): AvailableModel[] {
+  const config = readJson<ConfigJson>(CONFIG_PATH, { activeProject: null });
+  if (!config.activeProject) return [...baseModels];
+  const usagePath = path.join(projectDir(config.activeProject), 'usage.json');
+  const usage = readJson<TokenUsageFile | null>(usagePath, null);
+  if (!usage) return [...baseModels];
+
+  const seen = new Set(baseModels.map((m) => m.id));
+  const merged = [...baseModels];
+  const candidates: string[] = [];
+
+  if (typeof usage.model === 'string' && usage.model.trim()) {
+    candidates.push(usage.model.trim());
+  }
+  if (usage.byModel && typeof usage.byModel === 'object') {
+    for (const key of Object.keys(usage.byModel)) {
+      if (key.trim()) candidates.push(key.trim());
+    }
+  }
+
+  for (const id of candidates) {
+    if (seen.has(id) || id.toLowerCase() === 'unknown' || !isValidModelId(id)) continue;
+    seen.add(id);
+    merged.push({
+      id,
+      label: id,
+      group: inferModelGroup(id),
+      source: 'session',
+    });
+  }
+
+  return merged;
+}
+
+async function fetchModelsOverview(forceRefresh: boolean): Promise<ModelsOverview> {
+  const nowMs = Date.now();
+  if (!forceRefresh && modelsCliCache && nowMs - modelsCliCache.fetchedAtMs < MODELS_CACHE_TTL_MS) {
+    return {
+      ...modelsCliCache.overview,
+      models: mergeSessionModels(modelsCliCache.overview.models),
+    };
+  }
+
+  const [modelsRes, usageRes] = await Promise.all([
+    execFileAsync('agy', ['models'], REPO_ROOT, 12_000),
+    execFileAsync('agy', ['usage', '--json'], REPO_ROOT, 12_000),
+  ]);
+
+  const agyModels = modelsRes.ok ? parseAgyModelsOutput(modelsRes.stdout) : [];
+  const parsedUsage = usageRes.ok ? parseAgyUsageJson(usageRes.stdout) : null;
+  const available = modelsRes.ok || usageRes.ok;
+
+  let error: string | undefined;
+  if (!available) {
+    const rawErr =
+      modelsRes.stderr.trim() ||
+      usageRes.stderr.trim() ||
+      modelsRes.stdout.trim() ||
+      usageRes.stdout.trim() ||
+      'Antigravity CLI (agy) is unavailable';
+    const firstLine = rawErr.split(/\r?\n/).find((l) => l.trim()) || rawErr;
+    error = redactSecrets(firstLine).slice(0, 240);
+  }
+
+  const fetchedAt = new Date().toISOString();
+  const baseOverview: ModelsOverview = {
+    models: agyModels,
+    quotaGroups: parsedUsage?.quotaGroups || [],
+    ...(parsedUsage?.quotaDescription !== undefined
+      ? { quotaDescription: parsedUsage.quotaDescription }
+      : {}),
+    fetchedAt,
+    available,
+    ...(error !== undefined ? { error } : {}),
+  };
+
+  modelsCliCache = {
+    fetchedAtMs: Date.now(),
+    overview: baseOverview,
+  };
+
+  return {
+    ...baseOverview,
+    models: mergeSessionModels(baseOverview.models),
+  };
 }
 
 async function getGitInfo(projectPath: string): Promise<{ branch: string | null; dirty: boolean }> {
@@ -593,6 +694,23 @@ app.post('/api/tasks/update', (req, res) => {
     ),
   }));
   res.json({ ok: true, tasks: updated.tasks });
+});
+
+app.get('/api/models', async (req, res) => {
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const overview = await fetchModelsOverview(forceRefresh);
+  res.json(overview);
+});
+
+app.post('/api/models/switch', async (req, res) => {
+  const rawModel = typeof req.body?.model === 'string' ? req.body.model.trim() : '';
+  if (!isValidModelId(rawModel)) {
+    res.status(400).json({ error: 'Invalid model identifier' });
+    return;
+  }
+  const command = `/model ${rawModel}`;
+  const terminalBridge = await terminalManager.injectText(command);
+  res.json({ ok: true, model: rawModel, command, terminalBridge });
 });
 
 app.get('/api/terminal-status', async (_req, res) => {

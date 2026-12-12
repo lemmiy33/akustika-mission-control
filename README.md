@@ -33,7 +33,7 @@
 ## ✨ Features
 
 - 🏢 **Interactive 4:3 Pixel-Art Office** — Agents walk along real corridor waypoints between rooms (`briefing`, `meeting`, `approval`, `workspace`, `command`, `server`, `pantry`, `lounge`) driven strictly by live hook telemetry — never simulated activity *(except the clearly labelled **DEMO** toggle)*.
-- 📊 **Live Token Usage HUD** — Color-coded context window progress bar (`violet` → `amber` → `red`) with a hover breakdown of model, context fill, session input, cache reads, output tokens, and model steps parsed from real Antigravity & Claude Code transcripts.
+- 📊 **Live Token Usage HUD & Model Switcher** — Color-coded context window progress bar (`violet` → `amber` → `red`) that opens an interactive **Models & Usage** panel with **All Models Usage** (active session breakdown, per-model transcript totals, and live account quota buckets) and a searchable **Switch Model** tab that injects `/model <id>` into the embedded terminal (with one-click copy fallback).
 - 🖥️ **Right-Docked Embedded Terminal** — Full-height collapsible `xterm.js` + `node-pty` shell with scrollback persistence across reloads, one-click **Antigravity** / **Claude** launch, and **Wake** lead controls.
 - 🚦 **Plans & Approval Gates** — Surface `awaiting-approval` plans and `🔔 approval:` requests in the attention bar, seed tasks on approval, and track progress across **Projects**, **Tasks**, **Decisions**, **Brief**, and **Timeline** tabs.
 - 🃏 **Single-Source Mission Card** — Edit `mission.card.md` to customize the app name, violet accent (`#8b5cf6`), squad roster, and room labels, then regenerate config and agent files automatically.
@@ -138,6 +138,9 @@ npx --prefix server tsx server/tests/lock.test.mjs
 
 # 📋 Plan task-ID reuse, sprint archiving, and idempotency regression tests
 npx --prefix server tsx server/tests/plan-seeding.test.mjs
+
+# 📊 Token usage, model ID validation, and quota/models parser unit tests
+npx --prefix server tsx server/tests/token-usage.test.mjs
 
 # 🎭 End-to-end hook, API, and Playwright UI verification suite
 node scripts/verify-all.mjs

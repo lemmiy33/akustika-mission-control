@@ -116,6 +116,18 @@ export interface MissionFile {
   updatedAt?: string;
 }
 
+export interface ModelTokenUsage {
+  model: string;
+  contextTokens: number;
+  contextWindow: number;
+  totalInputTokens: number;
+  totalCacheReadTokens: number;
+  totalCacheCreationTokens?: number;
+  totalOutputTokens: number;
+  steps: number;
+  lastUsedAt?: string;
+}
+
 export interface TokenUsageFile {
   model: string | null;
   contextTokens: number;
@@ -127,6 +139,39 @@ export interface TokenUsageFile {
   steps: number;
   sessionId: string | null;
   updatedAt: string;
+  byModel?: Record<string, ModelTokenUsage>;
+}
+
+export interface AvailableModel {
+  id: string;
+  label: string;
+  group?: string;
+  source: 'agy' | 'session';
+}
+
+export interface QuotaBucket {
+  id: string;
+  name: string;
+  description?: string;
+  window: string;
+  remainingFraction: number;
+  resetTime: string | null;
+  disabled?: boolean;
+}
+
+export interface QuotaGroup {
+  name: string;
+  description?: string;
+  buckets: QuotaBucket[];
+}
+
+export interface ModelsOverview {
+  models: AvailableModel[];
+  quotaGroups: QuotaGroup[];
+  quotaDescription?: string;
+  fetchedAt: string;
+  available: boolean;
+  error?: string;
 }
 
 export interface TelemetryEvent {
@@ -370,4 +415,171 @@ export function seedTasksFromPlan(
   return nextArchived !== undefined
     ? { tasks: Array.from(byId.values()), archived: nextArchived }
     : { tasks: Array.from(byId.values()) };
+}
+
+const MODEL_ID_REGEX = /^[a-zA-Z0-9][a-zA-Z0-9._:/()[\]-]{0,127}$/;
+
+export function isValidModelId(model: string): boolean {
+  if (typeof model !== 'string') return false;
+  const trimmed = model.trim();
+  return MODEL_ID_REGEX.test(trimmed);
+}
+
+export function inferModelGroup(id: string): string {
+  const lower = String(id || '').trim().toLowerCase();
+  if (lower.startsWith('gemini')) return 'Gemini Models';
+  if (lower.startsWith('claude') || lower.startsWith('gpt')) return 'Claude and GPT models';
+  return 'Other';
+}
+
+export function parseAgyModelsOutput(stdout: string): AvailableModel[] {
+  if (typeof stdout !== 'string' || !stdout.trim()) return [];
+  const cleaned = stdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+  const lines = cleaned.split(/\r?\n/);
+  const seen = new Set<string>();
+  const models: AvailableModel[] = [];
+
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    const tabIdx = line.indexOf('\t');
+    if (tabIdx < 0) continue;
+    const id = line.slice(0, tabIdx).trim();
+    const label = line.slice(tabIdx + 1).trim() || id;
+    if (!isValidModelId(id) || seen.has(id)) continue;
+    seen.add(id);
+    models.push({
+      id,
+      label,
+      group: inferModelGroup(id),
+      source: 'agy',
+    });
+  }
+
+  return models;
+}
+
+function tryExtractJsonObject(stdout: string): Record<string, unknown> | null {
+  const trimmed = stdout.trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Fall through to locate JSON object amid leading/trailing log lines
+  }
+
+  const lastBrace = stdout.lastIndexOf('}');
+  if (lastBrace < 0) return null;
+
+  // Prefer lines starting with '{' (most common when log lines precede JSON output)
+  const candidateStarts: number[] = [];
+  const lineStartRegex = /(?:^|\r?\n)[ \t]*(\{)/g;
+  let match: RegExpExecArray | null;
+  while ((match = lineStartRegex.exec(stdout)) !== null) {
+    const braceIdx = match.index + match[0].length - 1;
+    if (braceIdx < lastBrace) candidateStarts.push(braceIdx);
+  }
+
+  const firstBrace = stdout.indexOf('{');
+  if (firstBrace >= 0 && firstBrace < lastBrace && !candidateStarts.includes(firstBrace)) {
+    candidateStarts.push(firstBrace);
+  }
+
+  for (const startIdx of candidateStarts) {
+    try {
+      const parsed = JSON.parse(stdout.slice(startIdx, lastBrace + 1));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  return null;
+}
+
+export function parseAgyUsageJson(
+  stdout: string
+): { quotaGroups: QuotaGroup[]; quotaDescription?: string } | null {
+  if (typeof stdout !== 'string' || !stdout.trim()) return null;
+  const cleaned = stdout.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+  const parsed = tryExtractJsonObject(cleaned);
+  if (!parsed) return null;
+
+  const command = parsed.command;
+  if (!command || typeof command !== 'object' || Array.isArray(command)) return null;
+  const data = (command as Record<string, unknown>).data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const dataObj = data as Record<string, unknown>;
+  if (!Array.isArray(dataObj.groups)) return null;
+
+  const quotaGroups: QuotaGroup[] = [];
+  for (const rawGroup of dataObj.groups) {
+    if (!rawGroup || typeof rawGroup !== 'object' || Array.isArray(rawGroup)) continue;
+    const g = rawGroup as Record<string, unknown>;
+    const groupName = typeof g.name === 'string' ? g.name.trim() : '';
+    if (!groupName) continue;
+
+    const rawBuckets = Array.isArray(g.buckets) ? g.buckets : [];
+    const buckets: QuotaBucket[] = [];
+    for (const rawBucket of rawBuckets) {
+      if (!rawBucket || typeof rawBucket !== 'object' || Array.isArray(rawBucket)) continue;
+      const b = rawBucket as Record<string, unknown>;
+      const id = typeof b.id === 'string' ? b.id.trim() : '';
+      const name = typeof b.name === 'string' && b.name.trim() ? b.name.trim() : id;
+      if (!id && !name) continue;
+
+      const rawFrac =
+        typeof b.remaining_fraction === 'number'
+          ? b.remaining_fraction
+          : typeof b.remainingFraction === 'number'
+            ? b.remainingFraction
+            : Number(b.remaining_fraction);
+      const remainingFraction = Number.isFinite(rawFrac)
+        ? Math.min(1, Math.max(0, rawFrac))
+        : 0;
+
+      const rawReset = b.reset_time ?? b.resetTime ?? null;
+      const resetTime =
+        typeof rawReset === 'string' && rawReset.trim() ? rawReset.trim() : null;
+      const windowVal = typeof b.window === 'string' ? b.window : '';
+      const desc =
+        typeof b.description === 'string' && b.description.trim()
+          ? b.description.trim()
+          : undefined;
+
+      buckets.push({
+        id: id || name,
+        name: name || id,
+        ...(desc !== undefined ? { description: desc } : {}),
+        window: windowVal,
+        remainingFraction,
+        resetTime,
+        disabled: Boolean(b.disabled),
+      });
+    }
+
+    const groupDesc =
+      typeof g.description === 'string' && g.description.trim()
+        ? g.description.trim()
+        : undefined;
+    quotaGroups.push({
+      name: groupName,
+      ...(groupDesc !== undefined ? { description: groupDesc } : {}),
+      buckets,
+    });
+  }
+
+  const quotaDescription =
+    typeof dataObj.description === 'string' && dataObj.description.trim()
+      ? dataObj.description.trim()
+      : undefined;
+
+  return quotaDescription !== undefined
+    ? { quotaGroups, quotaDescription }
+    : { quotaGroups };
 }

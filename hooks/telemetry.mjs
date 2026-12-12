@@ -288,7 +288,7 @@ function readLastAssistantText(transcriptPath) {
   return '';
 }
 
-function inferContextWindow(model) {
+export function inferContextWindow(model) {
   const m = String(model || '').toLowerCase();
   if (!m) return 200_000;
   if (m.includes('gemini')) return 1_000_000;
@@ -298,7 +298,7 @@ function inferContextWindow(model) {
   return 200_000;
 }
 
-function readTranscriptUsage(transcriptPath) {
+export function readTranscriptUsage(transcriptPath) {
   if (!transcriptPath || !fs.existsSync(transcriptPath)) return null;
   try {
     const lines = fs.readFileSync(transcriptPath, 'utf8').split(/\r?\n/);
@@ -309,6 +309,52 @@ function readTranscriptUsage(transcriptPath) {
     let totalCacheCreationTokens = 0;
     let totalOutputTokens = 0;
     let steps = 0;
+    const byModel = {};
+
+    const normalizeTimestamp = (raw) => {
+      if (typeof raw === 'string' && raw.trim()) return raw.trim();
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+        return new Date(raw).toISOString();
+      }
+      return '';
+    };
+
+    const recordStep = (rawModel, inp, cacheRead, cacheCreate, out, rawTs) => {
+      const stepModel = typeof rawModel === 'string' && rawModel.trim() ? rawModel.trim() : '';
+      if (stepModel) model = stepModel;
+      const stepContext = inp + cacheRead + cacheCreate;
+
+      totalInputTokens += inp;
+      totalCacheReadTokens += cacheRead;
+      totalCacheCreationTokens += cacheCreate;
+      totalOutputTokens += out;
+      contextTokens = stepContext;
+      steps += 1;
+
+      const modelKey = stepModel || model || 'unknown';
+      let entry = byModel[modelKey];
+      if (!entry) {
+        entry = {
+          model: modelKey,
+          contextTokens: 0,
+          contextWindow: inferContextWindow(modelKey),
+          totalInputTokens: 0,
+          totalCacheReadTokens: 0,
+          totalCacheCreationTokens: 0,
+          totalOutputTokens: 0,
+          steps: 0,
+        };
+        byModel[modelKey] = entry;
+      }
+      entry.totalInputTokens += inp;
+      entry.totalCacheReadTokens += cacheRead;
+      entry.totalCacheCreationTokens += cacheCreate;
+      entry.totalOutputTokens += out;
+      entry.contextTokens = stepContext;
+      entry.steps += 1;
+      const ts = normalizeTimestamp(rawTs);
+      if (ts) entry.lastUsedAt = ts;
+    };
 
     for (let i = 0; i < lines.length; i += 1) {
       const trimmed = lines[i].trim();
@@ -329,13 +375,7 @@ function readTranscriptUsage(transcriptPath) {
         const cacheRead = Number(rec.cache_read_tokens) || 0;
         const cacheCreate = Number(rec.cache_creation_tokens) || 0;
         const out = Number(rec.output_tokens) || 0;
-        if (typeof rec.model === 'string' && rec.model) model = rec.model;
-        totalInputTokens += inp;
-        totalCacheReadTokens += cacheRead;
-        totalCacheCreationTokens += cacheCreate;
-        totalOutputTokens += out;
-        contextTokens = inp + cacheRead + cacheCreate;
-        steps += 1;
+        recordStep(rec.model, inp, cacheRead, cacheCreate, out, rec.timestamp ?? rec.ts);
         continue;
       }
 
@@ -346,13 +386,7 @@ function readTranscriptUsage(transcriptPath) {
         const cacheRead = Number(u.cache_read_input_tokens) || 0;
         const cacheCreate = Number(u.cache_creation_input_tokens) || 0;
         const out = Number(u.output_tokens) || 0;
-        if (typeof rec.message.model === 'string' && rec.message.model) model = rec.message.model;
-        totalInputTokens += inp;
-        totalCacheReadTokens += cacheRead;
-        totalCacheCreationTokens += cacheCreate;
-        totalOutputTokens += out;
-        contextTokens = inp + cacheRead + cacheCreate;
-        steps += 1;
+        recordStep(rec.message.model, inp, cacheRead, cacheCreate, out, rec.timestamp);
       }
     }
 
@@ -367,6 +401,7 @@ function readTranscriptUsage(transcriptPath) {
       totalCacheCreationTokens,
       totalOutputTokens,
       steps,
+      byModel,
     };
   } catch {
     return null;
@@ -379,12 +414,22 @@ function syncTranscriptUsage({ transcriptPath, projectSlug, sessionId, nowIso })
   if (!usage) return;
   const usagePath = path.join(SATORU_DIR, 'projects', projectSlug, 'usage.json');
   const existing = readJson(usagePath, null);
+  const existingByModelCount =
+    existing && existing.byModel && typeof existing.byModel === 'object'
+      ? Object.keys(existing.byModel).length
+      : 0;
+  const nextByModelCount =
+    usage.byModel && typeof usage.byModel === 'object'
+      ? Object.keys(usage.byModel).length
+      : 0;
   if (
     existing &&
     existing.sessionId === (sessionId || null) &&
     existing.steps === usage.steps &&
     existing.contextTokens === usage.contextTokens &&
-    existing.totalOutputTokens === usage.totalOutputTokens
+    existing.totalOutputTokens === usage.totalOutputTokens &&
+    (existing.model ?? null) === (usage.model ?? null) &&
+    existingByModelCount === nextByModelCount
   ) {
     return;
   }
@@ -1086,6 +1131,17 @@ async function run() {
   }
 }
 
-run()
-  .catch(() => {})
-  .finally(() => process.exit(0));
+const isMainModule = (() => {
+  if (!process.argv[1]) return false;
+  const argvPath = path.resolve(process.argv[1]);
+  const selfPath = fileURLToPath(import.meta.url);
+  return process.platform === 'win32'
+    ? argvPath.toLowerCase() === selfPath.toLowerCase()
+    : argvPath === selfPath;
+})();
+
+if (isMainModule) {
+  run()
+    .catch(() => {})
+    .finally(() => process.exit(0));
+}

@@ -87,6 +87,18 @@ export interface TelemetryEvent {
   cursor?: string;
 }
 
+export interface ModelTokenUsage {
+  model: string;
+  contextTokens: number;
+  contextWindow: number;
+  totalInputTokens: number;
+  totalCacheReadTokens: number;
+  totalCacheCreationTokens?: number;
+  totalOutputTokens: number;
+  steps: number;
+  lastUsedAt?: string;
+}
+
 export interface TokenUsage {
   model: string | null;
   contextTokens: number;
@@ -98,6 +110,39 @@ export interface TokenUsage {
   steps: number;
   sessionId: string | null;
   updatedAt: string;
+  byModel?: Record<string, ModelTokenUsage>;
+}
+
+export interface AvailableModel {
+  id: string;
+  label: string;
+  group?: string;
+  source: 'agy' | 'session';
+}
+
+export interface QuotaBucket {
+  id: string;
+  name: string;
+  description?: string;
+  window: string;
+  remainingFraction: number;
+  resetTime: string | null;
+  disabled?: boolean;
+}
+
+export interface QuotaGroup {
+  name: string;
+  description?: string;
+  buckets: QuotaBucket[];
+}
+
+export interface ModelsOverview {
+  models: AvailableModel[];
+  quotaGroups: QuotaGroup[];
+  quotaDescription?: string;
+  fetchedAt: string;
+  available: boolean;
+  error?: string;
 }
 
 export interface MissionBoard {

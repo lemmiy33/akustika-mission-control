@@ -371,6 +371,10 @@ try {
   browser = await chromium.launch({ channel: 'chrome', headless: true });
   const context = await browser.newContext({ viewport: { width: 1366, height: 860 } });
   const page = await context.newPage();
+  // Avoid spurious offline/sandboxed DNS failures from external Google Fonts CDN while keeping all app/API errors strict
+  await page.route(/^https:\/\/fonts\.(googleapis|gstatic)\.com\//, (route) =>
+    route.fulfill({ status: 200, contentType: 'text/css', body: '' })
+  );
   const pageErrors = [];
   page.on('console', (msg) => {
     if (msg.type() === 'error') pageErrors.push(msg.text());
@@ -540,6 +544,138 @@ try {
   await page.locator('[data-testid="character-profile-modal"]').waitFor({ state: 'detached', timeout: 5000 });
   console.log('[verify] PASS Step 11 & 12 Real board routing, Needs-You Bar, and character profile modal z-index/clickability');
 
+  // D2. All-Models Token Usage & Model Switcher (API + Playwright UI)
+  const testUsagePath = path.join(SATORU, 'projects', 'test-proj', 'usage.json');
+  const seededUsage = {
+    model: 'gemini-4-neon-high',
+    contextTokens: 145000,
+    contextWindow: 1000000,
+    totalInputTokens: 210000,
+    totalCacheReadTokens: 120000,
+    totalCacheCreationTokens: 15000,
+    totalOutputTokens: 18500,
+    steps: 5,
+    sessionId: 'sess-verify-models',
+    updatedAt: nowIso,
+    byModel: {
+      'gemini-4-neon-high': {
+        model: 'gemini-4-neon-high',
+        contextTokens: 145000,
+        contextWindow: 1000000,
+        totalInputTokens: 150000,
+        totalCacheReadTokens: 80000,
+        totalCacheCreationTokens: 0,
+        totalOutputTokens: 12000,
+        steps: 3,
+        lastUsedAt: nowIso,
+      },
+      'claude-sonnet-5-5-high': {
+        model: 'claude-sonnet-5-5-high',
+        contextTokens: 72000,
+        contextWindow: 200000,
+        totalInputTokens: 60000,
+        totalCacheReadTokens: 40000,
+        totalCacheCreationTokens: 15000,
+        totalOutputTokens: 6500,
+        steps: 2,
+        lastUsedAt: nowIso,
+      },
+    },
+  };
+  fs.writeFileSync(testUsagePath, JSON.stringify(seededUsage, null, 2));
+
+  const modelsRes = await fetch('http://localhost:4316/api/models');
+  assert.equal(modelsRes.status, 200, 'GET /api/models must return HTTP 200');
+  const modelsBody = await modelsRes.json();
+  assert.ok(Array.isArray(modelsBody.models), 'GET /api/models must return models array');
+  assert.ok(Array.isArray(modelsBody.quotaGroups), 'GET /api/models must return quotaGroups array');
+  assert.ok(typeof modelsBody.fetchedAt === 'string' && modelsBody.fetchedAt.length > 0, 'GET /api/models must include fetchedAt');
+  assert.equal(typeof modelsBody.available, 'boolean', 'GET /api/models must include boolean available');
+  assert.ok(
+    modelsBody.models.some((m) => m.id === 'gemini-4-neon-high'),
+    'GET /api/models must merge session model gemini-4-neon-high from usage.json'
+  );
+  assert.ok(
+    modelsBody.models.some((m) => m.id === 'claude-sonnet-5-5-high'),
+    'GET /api/models must merge session model claude-sonnet-5-5-high from usage.json'
+  );
+
+  for (const badPayload of [{ model: 'gemini; rm -rf /' }, { model: '' }, { model: 'claude | whoami' }]) {
+    const badRes = await fetch('http://localhost:4316/api/models/switch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(badPayload),
+    });
+    assert.equal(
+      badRes.status,
+      400,
+      `POST /api/models/switch must reject invalid payload ${JSON.stringify(badPayload)} with HTTP 400`
+    );
+  }
+
+  const switchApiRes = await fetch('http://localhost:4316/api/models/switch', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'claude-sonnet-5-5-high' }),
+  });
+  assert.equal(switchApiRes.status, 200, 'POST /api/models/switch with valid model ID must return HTTP 200');
+  const switchApiBody = await switchApiRes.json();
+  assert.equal(switchApiBody.ok, true);
+  assert.equal(switchApiBody.model, 'claude-sonnet-5-5-high');
+  assert.equal(switchApiBody.command, '/model claude-sonnet-5-5-high');
+  assert.ok(
+    switchApiBody.terminalBridge && typeof switchApiBody.terminalBridge.injected === 'boolean',
+    'POST /api/models/switch must return terminalBridge status'
+  );
+
+  // Playwright UI checks for TokenUsageBar & Model Switcher while test-proj is active
+  await page.reload({ waitUntil: 'networkidle' });
+  const tokenBar = page.locator('[data-testid="token-usage-bar"]');
+  await tokenBar.waitFor({ state: 'visible', timeout: 5000 });
+  const triggerText = await page.locator('[data-testid="token-usage-trigger"]').innerText();
+  assert.ok(
+    triggerText.includes('145k/1M') && !triggerText.includes('Tokens —'),
+    `Token usage trigger must display live usage text, got: ${JSON.stringify(triggerText)}`
+  );
+
+  await page.locator('[data-testid="token-usage-trigger"]').click();
+  const tokenPanel = page.locator('[data-testid="token-usage-panel"]');
+  await tokenPanel.waitFor({ state: 'visible', timeout: 5000 });
+  await page.locator('[data-testid="token-tab-usage"]').waitFor({ state: 'visible', timeout: 5000 });
+  const usagePanelText = await tokenPanel.innerText();
+  assert.ok(
+    usagePanelText.includes('gemini-4-neon-high') && usagePanelText.includes('claude-sonnet-5-5-high'),
+    `All Models Usage tab must display both session models, got:\n${usagePanelText}`
+  );
+
+  await page.locator('[data-testid="token-tab-switch"]').click();
+  await tokenPanel.getByRole('button', { name: 'Switch', exact: true }).first().waitFor({ state: 'visible', timeout: 10000 });
+  const switchPanelText = await tokenPanel.innerText();
+  assert.ok(
+    switchPanelText.includes('gemini-4-neon-high') && switchPanelText.includes('claude-sonnet-5-5-high'),
+    `Switch Model tab must list session/available models, got:\n${switchPanelText}`
+  );
+
+  await tokenPanel.getByRole('button', { name: 'Switch', exact: true }).first().click();
+  const switchStatusBanner = page.locator('[data-testid="model-switch-status"]');
+  await switchStatusBanner.waitFor({ state: 'visible', timeout: 5000 });
+  const switchStatusText = (await switchStatusBanner.innerText()).trim();
+  assert.ok(
+    switchStatusText.length > 0 &&
+      !/failed|error/i.test(switchStatusText) &&
+      (switchStatusText.includes('/model') || /terminal|cli|sent/i.test(switchStatusText)),
+    `Model switch status banner must show honest feedback, got: ${JSON.stringify(switchStatusText)}`
+  );
+
+  await page.keyboard.press('Escape');
+  await tokenPanel.waitFor({ state: 'detached', timeout: 5000 });
+  assert.equal(
+    pageErrors.length,
+    0,
+    `Expected zero browser console/page errors after TokenUsageBar checks, got: ${JSON.stringify(pageErrors)}`
+  );
+  console.log('[verify] PASS All-Models Token Usage & Model Switcher (API + Playwright UI)');
+
   // E. Step 14 Timeline identical-timestamp paging across two days
   const today = new Date();
   const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -571,9 +707,13 @@ try {
   assert.deepEqual([...seenIds].sort(), [1, 2, 3, 4], 'Exact set [1,2,3,4] returned across 2 days & tie boundary');
   console.log('[verify] PASS Step 14 Timeline cursor paging across 2 days & identical timestamp boundary');
 
-  // F. Step 12 Plan Conflict Guard (409) & Approval -> Tasks Seeding
+  // F. Step 12 Plan Conflict Guard (409), Approval -> Tasks Seeding, Idempotency & Sprint Archiving
+  const testProjDir = path.join(SATORU, 'projects', 'test-proj');
+  const testPlanPath = path.join(testProjDir, 'plan.json');
+  const testTasksPath = path.join(testProjDir, 'tasks.json');
+
   fs.writeFileSync(
-    path.join(SATORU, 'projects', 'test-proj', 'plan.json'),
+    testPlanPath,
     JSON.stringify(
       {
         title: 'Auth hardening',
@@ -596,7 +736,7 @@ try {
   assert.equal(conflictRes.status, 409, 'Overlapping plan task files must return 409 Conflict');
 
   fs.writeFileSync(
-    path.join(SATORU, 'projects', 'test-proj', 'plan.json'),
+    testPlanPath,
     JSON.stringify(
       {
         title: 'Auth hardening',
@@ -617,9 +757,117 @@ try {
     body: JSON.stringify({ project: 'test-proj', decision: 'approved' }),
   });
   assert.equal(approvePlanRes.status, 200, 'Non-overlapping plan approval must succeed');
-  const seededTasks = JSON.parse(fs.readFileSync(path.join(SATORU, 'projects', 'test-proj', 'tasks.json'), 'utf8'));
+  const approvePlanBody = await approvePlanRes.json();
+  const firstDecidedAt = approvePlanBody.plan?.decidedAt;
+  assert.ok(firstDecidedAt, 'Approved plan must record decidedAt');
+  const seededTasks = JSON.parse(fs.readFileSync(testTasksPath, 'utf8'));
   assert.ok(seededTasks.tasks.some((t) => t.id === 'pt-1' && t.status === 'planned'), 'Plan approval must seed planned tasks');
-  console.log('[verify] PASS Step 12 Plan 409 conflict guard & approval task seeding');
+
+  // F.a Duplicate approval idempotency
+  const markPt1Res = await fetch('http://localhost:4316/api/tasks/update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: 'test-proj', id: 'pt-1', status: 'in-progress' }),
+  });
+  assert.equal(markPt1Res.status, 200, 'Marking pt-1 in-progress must succeed');
+  await new Promise((r) => setTimeout(r, 15));
+  const dupApproveRes = await fetch('http://localhost:4316/api/plan/decision', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: 'test-proj', decision: 'approved' }),
+  });
+  assert.equal(dupApproveRes.status, 200, 'Duplicate plan approval must return HTTP 200');
+  const dupApproveBody = await dupApproveRes.json();
+  assert.equal(dupApproveBody.plan?.decidedAt, firstDecidedAt, 'Duplicate approval must preserve original decidedAt');
+  const afterDupTasks = JSON.parse(fs.readFileSync(testTasksPath, 'utf8'));
+  const pt1Matches = afterDupTasks.tasks.filter((t) => t.id === 'pt-1');
+  assert.equal(pt1Matches.length, 1, 'Duplicate approval must not create duplicate pt-1 entries');
+  assert.equal(pt1Matches[0].status, 'in-progress', 'Duplicate approval must not reset pt-1 back to planned');
+
+  // F.b ID reuse & archiving across sprints
+  const donePt1Res = await fetch('http://localhost:4316/api/tasks/update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: 'test-proj', id: 'pt-1', status: 'done', verified: true }),
+  });
+  assert.equal(donePt1Res.status, 200, 'Marking pt-1 done must succeed');
+  const donePt2Res = await fetch('http://localhost:4316/api/tasks/update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: 'test-proj', id: 'pt-2', status: 'done', verified: true }),
+  });
+  assert.equal(donePt2Res.status, 200, 'Marking pt-2 done must succeed');
+
+  fs.writeFileSync(
+    testPlanPath,
+    JSON.stringify(
+      {
+        title: 'Auth hardening v2',
+        scope: 'Second sprint reusing task IDs',
+        risks: [],
+        status: 'awaiting-approval',
+        tasks: [
+          { id: 'pt-1', title: 'Update middleware v2', owner: 'itachi', files: ['server/src/auth-v2.ts'] },
+          { id: 'pt-2', title: 'Add logging v2', owner: 'kisame', files: ['server/src/audit-v2.ts'] },
+        ],
+      },
+      null,
+      2
+    )
+  );
+  const approveSprint2Res = await fetch('http://localhost:4316/api/plan/decision', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: 'test-proj', decision: 'approved' }),
+  });
+  assert.equal(approveSprint2Res.status, 200, 'Second sprint plan approval must succeed');
+  const sprint2Tasks = JSON.parse(fs.readFileSync(testTasksPath, 'utf8'));
+  assert.ok(
+    sprint2Tasks.tasks.some((t) => t.id === 't1' && t.status === 'in-progress'),
+    'Existing active t1 must remain preserved across sprint approval'
+  );
+  assert.ok(
+    sprint2Tasks.tasks.some((t) => t.id === 't2' && t.status === 'blocked'),
+    'Existing active t2 must remain preserved across sprint approval'
+  );
+  const freshPt1 = sprint2Tasks.tasks.find((t) => t.id === 'pt-1');
+  const freshPt2 = sprint2Tasks.tasks.find((t) => t.id === 'pt-2');
+  assert.equal(freshPt1?.status, 'planned', 'Reused pt-1 must be freshly seeded as planned');
+  assert.equal(freshPt1?.verified, false, 'Reused pt-1 must have verified: false');
+  assert.equal(freshPt1?.title, 'Update middleware v2', 'Reused pt-1 must have the new sprint title');
+  assert.equal(freshPt2?.status, 'planned', 'Reused pt-2 must be freshly seeded as planned');
+  assert.equal(freshPt2?.verified, false, 'Reused pt-2 must have verified: false');
+  assert.equal(freshPt2?.title, 'Add logging v2', 'Reused pt-2 must have the new sprint title');
+  assert.ok(Array.isArray(sprint2Tasks.archived) && sprint2Tasks.archived.length === 1, 'Completed sprint tasks must be archived');
+  const archivedSprint = sprint2Tasks.archived[0];
+  assert.ok(
+    archivedSprint.tasks.some((t) => t.id === 'pt-1' && t.status === 'done' && t.verified === true && t.title === 'Update middleware'),
+    'Archived sprint must hold prior done pt-1'
+  );
+  assert.ok(
+    archivedSprint.tasks.some((t) => t.id === 'pt-2' && t.status === 'done' && t.verified === true && t.title === 'Add logging'),
+    'Archived sprint must hold prior done pt-2'
+  );
+
+  // F.c Archive preservation on POST /api/tasks/update
+  const updateFreshPt1Res = await fetch('http://localhost:4316/api/tasks/update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: 'test-proj', id: 'pt-1', status: 'in-progress' }),
+  });
+  assert.equal(updateFreshPt1Res.status, 200, 'Updating newly seeded pt-1 to in-progress must succeed');
+  const afterArchiveUpdate = JSON.parse(fs.readFileSync(testTasksPath, 'utf8'));
+  assert.equal(
+    afterArchiveUpdate.tasks.find((t) => t.id === 'pt-1')?.status,
+    'in-progress',
+    'Newly seeded pt-1 must transition to in-progress'
+  );
+  assert.deepEqual(
+    afterArchiveUpdate.archived,
+    sprint2Tasks.archived,
+    'POST /api/tasks/update must preserve archived sprints intact'
+  );
+  console.log('[verify] PASS Step 12 Plan 409 conflict guard, seeding, duplicate idempotency, sprint archiving & archive preservation');
 
   // G. Step 13 Project Create (201 + 409 duplicate) & Attach
   const tempProjectsBase = path.join(os.tmpdir(), `akustika-projects-test-${Date.now()}`);
