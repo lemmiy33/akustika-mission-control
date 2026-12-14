@@ -408,36 +408,263 @@ export function readTranscriptUsage(transcriptPath) {
   }
 }
 
-function syncTranscriptUsage({ transcriptPath, projectSlug, sessionId, nowIso }) {
+function sumEntryTokens(entry) {
+  if (!entry || typeof entry !== 'object') return 0;
+  return (
+    (Number(entry.totalInputTokens) || 0) +
+    (Number(entry.totalCacheReadTokens) || 0) +
+    (Number(entry.totalCacheCreationTokens) || 0) +
+    (Number(entry.totalOutputTokens) || 0)
+  );
+}
+
+function mergeModelBuckets(targetByModel, sourceByModel, sourceUpdatedAtMs, isLeadNewest) {
+  if (!sourceByModel || typeof sourceByModel !== 'object') return;
+  for (const [modelKey, raw] of Object.entries(sourceByModel)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const key = String(raw.model || modelKey || 'unknown');
+    const rawLastUsedMs = Date.parse(raw.lastUsedAt || '') || sourceUpdatedAtMs || 0;
+    const cur = targetByModel[key];
+    if (!cur) {
+      targetByModel[key] = {
+        model: key,
+        contextTokens: Number(raw.contextTokens) || 0,
+        contextWindow: Number(raw.contextWindow) || inferContextWindow(key),
+        totalInputTokens: Number(raw.totalInputTokens) || 0,
+        totalCacheReadTokens: Number(raw.totalCacheReadTokens) || 0,
+        totalCacheCreationTokens: Number(raw.totalCacheCreationTokens) || 0,
+        totalOutputTokens: Number(raw.totalOutputTokens) || 0,
+        steps: Number(raw.steps) || 0,
+        ...(raw.lastUsedAt ? { lastUsedAt: raw.lastUsedAt } : {}),
+        _newestMs: rawLastUsedMs,
+      };
+      continue;
+    }
+
+    cur.totalInputTokens += Number(raw.totalInputTokens) || 0;
+    cur.totalCacheReadTokens += Number(raw.totalCacheReadTokens) || 0;
+    cur.totalCacheCreationTokens += Number(raw.totalCacheCreationTokens) || 0;
+    cur.totalOutputTokens += Number(raw.totalOutputTokens) || 0;
+    cur.steps += Number(raw.steps) || 0;
+
+    if (rawLastUsedMs >= (cur._newestMs || 0) || isLeadNewest) {
+      cur.contextTokens = Number(raw.contextTokens) || 0;
+      cur.contextWindow = Number(raw.contextWindow) || cur.contextWindow || inferContextWindow(key);
+      cur._newestMs = Math.max(cur._newestMs || 0, rawLastUsedMs);
+    }
+    if (raw.lastUsedAt) {
+      const curLastMs = Date.parse(cur.lastUsedAt || '') || 0;
+      const nxtLastMs = Date.parse(raw.lastUsedAt) || 0;
+      if (!cur.lastUsedAt || nxtLastMs >= curLastMs) {
+        cur.lastUsedAt = raw.lastUsedAt;
+      }
+    }
+  }
+}
+
+export function mergeTranscriptUsage(existing, { usage, transcriptKey, sessionId, isSubagent = false, agent = null, nowIso }) {
+  if (!usage || usage.steps === 0) return existing || null;
+
+  const byTranscript =
+    existing?.byTranscript && typeof existing.byTranscript === 'object'
+      ? { ...existing.byTranscript }
+      : {};
+
+  // Legacy migration: seed pre-byTranscript usage once without losing prior session tokens
+  if (!existing?.byTranscript && existing && existing.steps > 0) {
+    const legacyKey = existing.sessionId || 'legacy';
+    if (legacyKey !== transcriptKey && !byTranscript[legacyKey]) {
+      byTranscript[legacyKey] = {
+        totalInputTokens: Number(existing.totalInputTokens) || 0,
+        totalCacheReadTokens: Number(existing.totalCacheReadTokens) || 0,
+        totalCacheCreationTokens: Number(existing.totalCacheCreationTokens) || 0,
+        totalOutputTokens: Number(existing.totalOutputTokens) || 0,
+        steps: Number(existing.steps) || 0,
+        isSubagent: false,
+        agent: null,
+        model: existing.model || null,
+        contextTokens: Number(existing.contextTokens) || 0,
+        contextWindow: Number(existing.contextWindow) || inferContextWindow(existing.model),
+        byModel: existing.byModel && typeof existing.byModel === 'object' ? existing.byModel : {},
+        updatedAt: existing.updatedAt || nowIso,
+      };
+    }
+  }
+
+  byTranscript[transcriptKey] = {
+    totalInputTokens: Number(usage.totalInputTokens) || 0,
+    totalCacheReadTokens: Number(usage.totalCacheReadTokens) || 0,
+    totalCacheCreationTokens: Number(usage.totalCacheCreationTokens) || 0,
+    totalOutputTokens: Number(usage.totalOutputTokens) || 0,
+    steps: Number(usage.steps) || 0,
+    isSubagent: Boolean(isSubagent),
+    agent: agent || null,
+    model: usage.model || null,
+    contextTokens: Number(usage.contextTokens) || 0,
+    contextWindow: Number(usage.contextWindow) || inferContextWindow(usage.model),
+    byModel: usage.byModel && typeof usage.byModel === 'object' ? usage.byModel : {},
+    updatedAt: nowIso,
+  };
+
+  let archivedTotals =
+    existing?.archivedTotals && typeof existing.archivedTotals === 'object'
+      ? {
+          totalInputTokens: Number(existing.archivedTotals.totalInputTokens) || 0,
+          totalCacheReadTokens: Number(existing.archivedTotals.totalCacheReadTokens) || 0,
+          totalCacheCreationTokens: Number(existing.archivedTotals.totalCacheCreationTokens) || 0,
+          totalOutputTokens: Number(existing.archivedTotals.totalOutputTokens) || 0,
+          subagentTokens: Number(existing.archivedTotals.subagentTokens) || 0,
+          steps: Number(existing.archivedTotals.steps) || 0,
+          transcriptCount: Number(existing.archivedTotals.transcriptCount) || 0,
+          byModel:
+            existing.archivedTotals.byModel && typeof existing.archivedTotals.byModel === 'object'
+              ? { ...existing.archivedTotals.byModel }
+              : {},
+        }
+      : null;
+
+  const keys = Object.keys(byTranscript);
+  if (keys.length > 200) {
+    const candidates = keys
+      .filter((k) => k !== transcriptKey)
+      .sort((a, b) => (Date.parse(byTranscript[a]?.updatedAt || '') || 0) - (Date.parse(byTranscript[b]?.updatedAt || '') || 0));
+    const toFold = candidates.slice(0, keys.length - 200);
+    if (toFold.length > 0) {
+      if (!archivedTotals) {
+        archivedTotals = {
+          totalInputTokens: 0,
+          totalCacheReadTokens: 0,
+          totalCacheCreationTokens: 0,
+          totalOutputTokens: 0,
+          subagentTokens: 0,
+          steps: 0,
+          transcriptCount: 0,
+          byModel: {},
+        };
+      }
+      for (const k of toFold) {
+        const old = byTranscript[k];
+        if (!old) continue;
+        archivedTotals.totalInputTokens += Number(old.totalInputTokens) || 0;
+        archivedTotals.totalCacheReadTokens += Number(old.totalCacheReadTokens) || 0;
+        archivedTotals.totalCacheCreationTokens += Number(old.totalCacheCreationTokens) || 0;
+        archivedTotals.totalOutputTokens += Number(old.totalOutputTokens) || 0;
+        if (old.isSubagent) archivedTotals.subagentTokens += sumEntryTokens(old);
+        archivedTotals.steps += Number(old.steps) || 0;
+        archivedTotals.transcriptCount += 1;
+        mergeModelBuckets(archivedTotals.byModel, old.byModel, Date.parse(old.updatedAt || '') || 0, false);
+        delete byTranscript[k];
+      }
+      for (const m of Object.values(archivedTotals.byModel)) {
+        if (m && typeof m === 'object') delete m._newestMs;
+      }
+    }
+  }
+
+  let totalInputTokens = archivedTotals?.totalInputTokens || 0;
+  let totalCacheReadTokens = archivedTotals?.totalCacheReadTokens || 0;
+  let totalCacheCreationTokens = archivedTotals?.totalCacheCreationTokens || 0;
+  let totalOutputTokens = archivedTotals?.totalOutputTokens || 0;
+  let subagentTokens = archivedTotals?.subagentTokens || 0;
+  let steps = archivedTotals?.steps || 0;
+  const mergedByModel = {};
+
+  if (archivedTotals?.byModel) {
+    mergeModelBuckets(mergedByModel, archivedTotals.byModel, 0, false);
+  }
+
+  const orderedEntries = Object.entries(byTranscript).sort(
+    ([ka, a], [kb, b]) =>
+      (Date.parse(a?.updatedAt || '') || 0) - (Date.parse(b?.updatedAt || '') || 0) ||
+      (ka === transcriptKey ? 1 : kb === transcriptKey ? -1 : ka.localeCompare(kb))
+  );
+
+  for (const [key, entry] of orderedEntries) {
+    if (!entry || typeof entry !== 'object') continue;
+    totalInputTokens += Number(entry.totalInputTokens) || 0;
+    totalCacheReadTokens += Number(entry.totalCacheReadTokens) || 0;
+    totalCacheCreationTokens += Number(entry.totalCacheCreationTokens) || 0;
+    totalOutputTokens += Number(entry.totalOutputTokens) || 0;
+    if (entry.isSubagent) subagentTokens += sumEntryTokens(entry);
+    steps += Number(entry.steps) || 0;
+    mergeModelBuckets(
+      mergedByModel,
+      entry.byModel,
+      Date.parse(entry.updatedAt || '') || 0,
+      !isSubagent && key === transcriptKey
+    );
+  }
+
+  for (const m of Object.values(mergedByModel)) {
+    if (m && typeof m === 'object') delete m._newestMs;
+  }
+  if (!isSubagent && usage.model && mergedByModel[usage.model]) {
+    mergedByModel[usage.model].contextTokens = Number(usage.contextTokens) || 0;
+    mergedByModel[usage.model].contextWindow = Number(usage.contextWindow) || inferContextWindow(usage.model);
+  }
+
+  const totalTokens = totalInputTokens + totalCacheReadTokens + totalCacheCreationTokens + totalOutputTokens;
+  const transcriptCount = Object.keys(byTranscript).length + (archivedTotals?.transcriptCount || 0);
+
+  const preserveLeadContext = Boolean(isSubagent && existing && existing.model);
+  const model = preserveLeadContext
+    ? (existing.model ?? usage.model ?? null)
+    : (usage.model || existing?.model || null);
+  const contextTokens = preserveLeadContext
+    ? (Number(existing.contextTokens) || Number(usage.contextTokens) || 0)
+    : (Number(usage.contextTokens) || 0);
+  const contextWindow = preserveLeadContext
+    ? (Number(existing.contextWindow) || Number(usage.contextWindow) || inferContextWindow(model))
+    : (Number(usage.contextWindow) || inferContextWindow(model));
+  const activeSessionId = preserveLeadContext
+    ? (existing.sessionId ?? sessionId ?? null)
+    : (sessionId || existing?.sessionId || null);
+
+  return {
+    model,
+    contextTokens,
+    contextWindow,
+    totalInputTokens,
+    totalCacheReadTokens,
+    totalCacheCreationTokens,
+    totalOutputTokens,
+    totalTokens,
+    subagentTokens,
+    transcriptCount,
+    steps,
+    byModel: mergedByModel,
+    byTranscript,
+    ...(archivedTotals ? { archivedTotals } : {}),
+    sessionId: activeSessionId,
+    updatedAt: nowIso,
+  };
+}
+
+function syncTranscriptUsage({ transcriptPath, projectSlug, sessionId, isSubagent = false, agent = null, nowIso }) {
   if (!projectSlug || !transcriptPath) return;
   const usage = readTranscriptUsage(transcriptPath);
   if (!usage) return;
+  const pathHash = crypto.createHash('sha1').update(path.resolve(transcriptPath)).digest('hex').slice(0, 16);
+  const transcriptKey = isSubagent
+    ? (sessionId ? `sub:${sessionId}` : `sub:${pathHash}`)
+    : (sessionId || `lead:${pathHash}`);
+
   const usagePath = path.join(SATORU_DIR, 'projects', projectSlug, 'usage.json');
   const existing = readJson(usagePath, null);
-  const existingByModelCount =
-    existing && existing.byModel && typeof existing.byModel === 'object'
-      ? Object.keys(existing.byModel).length
-      : 0;
-  const nextByModelCount =
-    usage.byModel && typeof usage.byModel === 'object'
-      ? Object.keys(usage.byModel).length
-      : 0;
+  const existingEntry = existing?.byTranscript?.[transcriptKey];
   if (
-    existing &&
-    existing.sessionId === (sessionId || null) &&
-    existing.steps === usage.steps &&
-    existing.contextTokens === usage.contextTokens &&
-    existing.totalOutputTokens === usage.totalOutputTokens &&
-    (existing.model ?? null) === (usage.model ?? null) &&
-    existingByModelCount === nextByModelCount
+    existingEntry &&
+    existingEntry.steps === usage.steps &&
+    existingEntry.contextTokens === usage.contextTokens &&
+    existingEntry.totalOutputTokens === usage.totalOutputTokens &&
+    (existingEntry.model ?? null) === (usage.model ?? null) &&
+    typeof existing?.totalTokens === 'number'
   ) {
     return;
   }
-  lockedUpdateJson(usagePath, null, () => ({
-    ...usage,
-    sessionId: sessionId || null,
-    updatedAt: nowIso,
-  }));
+  lockedUpdateJson(usagePath, null, (cur) =>
+    mergeTranscriptUsage(cur, { usage, transcriptKey, sessionId, isSubagent, agent, nowIso })
+  );
 }
 
 function defaultAgentsMap(card, nowIso) {
@@ -662,9 +889,14 @@ async function run() {
     });
     const isSubagentSession = activeAgent !== leadName;
 
-    if (!isSubagentSession) {
-      syncTranscriptUsage({ transcriptPath, projectSlug, sessionId, nowIso });
-    }
+    syncTranscriptUsage({
+      transcriptPath,
+      projectSlug,
+      sessionId,
+      isSubagent: isSubagentSession,
+      agent: activeAgent,
+      nowIso,
+    });
 
     if (eventArg === 'spawn') {
       const tcArgs = payload.tool_input || payload.toolCall?.args || {};
@@ -749,6 +981,14 @@ async function run() {
       // falling back to toolResponse.content / toolOutput when agent_transcript_path is absent.
       let say = '';
       if (payload.agent_transcript_path) {
+        syncTranscriptUsage({
+          transcriptPath: payload.agent_transcript_path,
+          projectSlug,
+          sessionId: null,
+          isSubagent: true,
+          agent: agent || rawType,
+          nowIso,
+        });
         const subText = readLastAssistantText(payload.agent_transcript_path);
         say = redactSecrets(subText.replace(/\s+/g, ' ').trim()).slice(-120);
       } else {

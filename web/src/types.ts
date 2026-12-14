@@ -107,6 +107,9 @@ export interface TokenUsage {
   totalCacheReadTokens: number;
   totalCacheCreationTokens?: number;
   totalOutputTokens: number;
+  totalTokens?: number;
+  subagentTokens?: number;
+  transcriptCount?: number;
   steps: number;
   sessionId: string | null;
   updatedAt: string;

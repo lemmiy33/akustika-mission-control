@@ -140,7 +140,18 @@ export const TokenUsageBar: React.FC<TokenUsageBarProps> = ({
   const pct = hasUsage ? Math.min(100, Math.max(0, (contextTokens / contextWindow) * 100)) : 0;
   const { bar: barColor, text: textTone } = contextColors(pct);
 
-  const totalSessionTokens = usage ? sumModelTokens(usage) : 0;
+  const inputTokens = usage?.totalInputTokens ?? 0;
+  const cacheReadTokens = usage?.totalCacheReadTokens ?? 0;
+  const cacheCreationTokens = usage?.totalCacheCreationTokens ?? 0;
+  const cacheTokens = cacheReadTokens + cacheCreationTokens;
+  const outputTokens = usage?.totalOutputTokens ?? 0;
+  const totalSessionTokens = usage?.totalTokens ?? (usage ? sumModelTokens(usage) : 0);
+  const subagentTokens = usage?.subagentTokens ?? 0;
+  const transcriptCount = usage?.transcriptCount ?? 0;
+
+  const inShare = totalSessionTokens > 0 ? (inputTokens / totalSessionTokens) * 100 : 0;
+  const cacheShare = totalSessionTokens > 0 ? (cacheTokens / totalSessionTokens) * 100 : 0;
+  const outShare = totalSessionTokens > 0 ? (outputTokens / totalSessionTokens) * 100 : 0;
 
   const fetchModels = useCallback(async (forceRefresh: boolean) => {
     const seq = ++fetchSeqRef.current;
@@ -388,7 +399,9 @@ export const TokenUsageBar: React.FC<TokenUsageBarProps> = ({
     return Array.from(groups.entries());
   }, [allModels, searchQuery]);
 
-  const cacheCreationTokens = usage?.totalCacheCreationTokens ?? 0;
+  const triggerTitle = hasUsage
+    ? `All tokens: ${formatNumber(totalSessionTokens)} (In: ${formatNumber(inputTokens)} · Cache: ${formatNumber(cacheTokens)} · Out: ${formatNumber(outputTokens)}) · Context: ${formatNumber(contextTokens)} / ${formatNumber(contextWindow)} (${pct.toFixed(1)}%)`
+    : 'Inspect model usage, quota, and switch model';
 
   return (
     <div ref={rootRef} data-testid="token-usage-bar" className="relative">
@@ -403,7 +416,7 @@ export const TokenUsageBar: React.FC<TokenUsageBarProps> = ({
           open ? 'border-slate-600 bg-[#1b172b]' : 'border-slate-800 hover:border-slate-700'
         }`}
         style={open ? { borderColor: 'var(--ui-accent)' } : undefined}
-        title="Inspect model usage, quota, and switch model"
+        title={triggerTitle}
       >
         <Gauge className="w-3.5 h-3.5 shrink-0 text-slate-400" />
         <div className="w-16 sm:w-20 h-1.5 rounded-full bg-slate-800 overflow-hidden shrink-0">
@@ -420,6 +433,52 @@ export const TokenUsageBar: React.FC<TokenUsageBarProps> = ({
             ? `${formatCompact(contextTokens)}/${formatCompact(contextWindow)} (${Math.round(pct)}%)`
             : 'Tokens —'}
         </span>
+        {hasUsage && (
+          <span className="border-l border-slate-700/80 pl-2 flex items-center gap-1.5">
+            <span
+              className="w-10 h-1.5 rounded-full bg-slate-800 overflow-hidden hidden sm:flex shrink-0"
+              aria-hidden="true"
+            >
+              {inShare > 0 && (
+                <span
+                  className="h-full"
+                  style={{ width: `${inShare}%`, backgroundColor: '#a78bfa' }}
+                />
+              )}
+              {cacheShare > 0 && (
+                <span
+                  className="h-full"
+                  style={{ width: `${cacheShare}%`, backgroundColor: '#38bdf8' }}
+                />
+              )}
+              {outShare > 0 && (
+                <span
+                  className="h-full"
+                  style={{ width: `${outShare}%`, backgroundColor: '#34d399' }}
+                />
+              )}
+            </span>
+            <span
+              data-testid="token-usage-all"
+              className="text-white font-semibold whitespace-nowrap"
+            >
+              All {formatCompact(totalSessionTokens)}
+            </span>
+            <span className="hidden 2xl:inline-flex items-center gap-1.5 text-[10px] text-slate-400 whitespace-nowrap">
+              <span>
+                in <span className="text-violet-300">{formatCompact(inputTokens)}</span>
+              </span>
+              <span>·</span>
+              <span>
+                cache <span className="text-sky-300">{formatCompact(cacheTokens)}</span>
+              </span>
+              <span>·</span>
+              <span>
+                out <span className="text-emerald-300">{formatCompact(outputTokens)}</span>
+              </span>
+            </span>
+          </span>
+        )}
         <ChevronDown
           className={`w-3 h-3 shrink-0 text-slate-400 transition-transform duration-150 ${
             open ? 'rotate-180 text-slate-200' : ''
@@ -542,43 +601,101 @@ export const TokenUsageBar: React.FC<TokenUsageBarProps> = ({
                         </div>
                       </div>
 
-                      <div className="pt-1.5 border-t border-slate-800/70 space-y-1">
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Session input</span>
-                          <span>{formatNumber(usage?.totalInputTokens ?? 0)}</span>
-                        </div>
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Cache read</span>
-                          <span className="text-sky-300">
-                            {formatNumber(usage?.totalCacheReadTokens ?? 0)}
+                      <div className="pt-1.5 border-t border-slate-800/70 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
+                            All Tokens Breakdown
                           </span>
-                        </div>
-                        {cacheCreationTokens > 0 && (
-                          <div className="flex justify-between">
-                            <span className="text-slate-400">Cache creation</span>
-                            <span className="text-violet-300">
-                              {formatNumber(cacheCreationTokens)}
-                            </span>
-                          </div>
-                        )}
-                        <div className="flex justify-between">
-                          <span className="text-slate-400">Session output</span>
-                          <span className="text-emerald-300">
-                            {formatNumber(usage?.totalOutputTokens ?? 0)}
-                          </span>
-                        </div>
-                        <div className="flex justify-between pt-1 border-t border-slate-800/60">
-                          <span className="text-slate-400">Cumulative total</span>
                           <span
                             className="text-white font-semibold"
                             title={formatNumber(totalSessionTokens)}
                           >
-                            {formatCompact(totalSessionTokens)}
+                            {formatNumber(totalSessionTokens)}{' '}
+                            <span className="text-slate-400 font-normal">
+                              ({formatCompact(totalSessionTokens)})
+                            </span>
                           </span>
                         </div>
-                        <div className="flex justify-between text-[10px] text-slate-500">
-                          <span>Model steps</span>
-                          <span>{usage?.steps ?? 0}</span>
+                        <div
+                          className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden flex"
+                          aria-hidden="true"
+                        >
+                          {inShare > 0 && (
+                            <div
+                              className="h-full"
+                              style={{ width: `${inShare}%`, backgroundColor: '#a78bfa' }}
+                            />
+                          )}
+                          {cacheShare > 0 && (
+                            <div
+                              className="h-full"
+                              style={{ width: `${cacheShare}%`, backgroundColor: '#38bdf8' }}
+                            />
+                          )}
+                          {outShare > 0 && (
+                            <div
+                              className="h-full"
+                              style={{ width: `${outShare}%`, backgroundColor: '#34d399' }}
+                            />
+                          )}
+                        </div>
+                        <div className="space-y-1 pt-0.5">
+                          <div className="flex justify-between">
+                            <span className="text-slate-400 flex items-center gap-1.5">
+                              <span
+                                className="w-2 h-2 rounded-full inline-block"
+                                style={{ backgroundColor: '#a78bfa' }}
+                              />
+                              Input
+                            </span>
+                            <span className="text-violet-200">{formatNumber(inputTokens)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-400 flex items-center gap-1.5">
+                              <span
+                                className="w-2 h-2 rounded-full inline-block"
+                                style={{ backgroundColor: '#38bdf8' }}
+                              />
+                              Cache read
+                            </span>
+                            <span className="text-sky-300">{formatNumber(cacheReadTokens)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-400 flex items-center gap-1.5">
+                              <span
+                                className="w-2 h-2 rounded-full inline-block opacity-70"
+                                style={{ backgroundColor: '#38bdf8' }}
+                              />
+                              Cache creation
+                            </span>
+                            <span className="text-sky-200">
+                              {formatNumber(cacheCreationTokens)}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-400 flex items-center gap-1.5">
+                              <span
+                                className="w-2 h-2 rounded-full inline-block"
+                                style={{ backgroundColor: '#34d399' }}
+                              />
+                              Output
+                            </span>
+                            <span className="text-emerald-300">{formatNumber(outputTokens)}</span>
+                          </div>
+                          {subagentTokens > 0 && (
+                            <div className="flex justify-between pt-1 border-t border-slate-800/60">
+                              <span className="text-slate-400">Subagents included</span>
+                              <span className="text-amber-300">{formatNumber(subagentTokens)}</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between text-[10px] text-slate-500 pt-0.5">
+                            <span>
+                              {transcriptCount > 1
+                                ? `Model steps (${transcriptCount} transcripts)`
+                                : 'Model steps'}
+                            </span>
+                            <span>{usage?.steps ?? 0}</span>
+                          </div>
                         </div>
                       </div>
                     </div>

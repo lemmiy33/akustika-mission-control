@@ -634,8 +634,10 @@ try {
   await tokenBar.waitFor({ state: 'visible', timeout: 5000 });
   const triggerText = await page.locator('[data-testid="token-usage-trigger"]').innerText();
   assert.ok(
-    triggerText.includes('145k/1M') && !triggerText.includes('Tokens —'),
-    `Token usage trigger must display live usage text, got: ${JSON.stringify(triggerText)}`
+    triggerText.includes('145k/1M') &&
+      triggerText.includes('All 363.5k') &&
+      !triggerText.includes('Tokens —'),
+    `Token usage trigger must display live context & all-tokens text, got: ${JSON.stringify(triggerText)}`
   );
 
   await page.locator('[data-testid="token-usage-trigger"]').click();

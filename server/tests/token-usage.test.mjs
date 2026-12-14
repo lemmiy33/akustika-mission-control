@@ -8,7 +8,7 @@ import {
   parseAgyModelsOutput,
   parseAgyUsageJson,
 } from '../src/lib.ts';
-import { inferContextWindow, readTranscriptUsage } from '../../hooks/telemetry.mjs';
+import { inferContextWindow, mergeTranscriptUsage, readTranscriptUsage } from '../../hooks/telemetry.mjs';
 
 // 1. isValidModelId: accepts real model IDs and rejects empty, shell metacharacters, leading punctuation, >128 chars
 {
@@ -519,4 +519,157 @@ import { inferContextWindow, readTranscriptUsage } from '../../hooks/telemetry.m
   }
 }
 
-console.log('ALL TOKEN USAGE TESTS PASSED (6/6)');
+// 7. mergeTranscriptUsage: aggregates lead + subagent + multi-session transcripts idempotently
+{
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'satoru-token-merge-'));
+  try {
+    const lead1Path = path.join(tmpDir, 'lead-session-1.jsonl');
+    const sub1Path = path.join(tmpDir, 'subagent-itachi.jsonl');
+    const lead2Path = path.join(tmpDir, 'lead-session-2.jsonl');
+
+    fs.writeFileSync(
+      lead1Path,
+      [
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          model: 'gemini-4-neon-high',
+          input_tokens: 10000,
+          cache_read_tokens: 20000,
+          cache_creation_tokens: 500,
+          output_tokens: 1000,
+          timestamp: '2026-12-11T12:00:00.000Z',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    fs.writeFileSync(
+      sub1Path,
+      [
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          model: 'gemini-4-neon-medium',
+          input_tokens: 4000,
+          cache_read_tokens: 6000,
+          cache_creation_tokens: 250,
+          output_tokens: 800,
+          timestamp: '2026-12-11T12:01:00.000Z',
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    fs.writeFileSync(
+      lead2Path,
+      [
+        JSON.stringify({
+          type: 'assistant',
+          timestamp: '2026-12-11T12:05:00.000Z',
+          message: {
+            model: 'claude-sonnet-5-5-medium',
+            usage: {
+              input_tokens: 5000,
+              cache_read_input_tokens: 12000,
+              cache_creation_input_tokens: 1500,
+              output_tokens: 900,
+            },
+          },
+        }),
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const lead1Usage = readTranscriptUsage(lead1Path);
+    const sub1Usage = readTranscriptUsage(sub1Path);
+    const lead2Usage = readTranscriptUsage(lead2Path);
+
+    let merged = mergeTranscriptUsage(null, {
+      usage: lead1Usage,
+      transcriptKey: 'session-1',
+      sessionId: 'session-1',
+      isSubagent: false,
+      agent: 'satoru',
+      nowIso: '2026-12-11T12:00:05.000Z',
+    });
+
+    // Merging subagent adds tokens + subagentTokens while preserving lead context
+    merged = mergeTranscriptUsage(merged, {
+      usage: sub1Usage,
+      transcriptKey: 'sub:sub-1',
+      sessionId: 'sub-1',
+      isSubagent: true,
+      agent: 'itachi',
+      nowIso: '2026-12-11T12:01:05.000Z',
+    });
+
+    assert.equal(merged.model, 'gemini-4-neon-high');
+    assert.equal(merged.contextTokens, 30500);
+    assert.equal(merged.contextWindow, 1_000_000);
+    assert.equal(merged.totalInputTokens, 14000);
+    assert.equal(merged.totalCacheReadTokens, 26000);
+    assert.equal(merged.totalCacheCreationTokens, 750);
+    assert.equal(merged.totalOutputTokens, 1800);
+    assert.equal(merged.totalTokens, 14000 + 26000 + 750 + 1800);
+    assert.equal(merged.subagentTokens, 4000 + 6000 + 250 + 800);
+    assert.equal(merged.steps, 2);
+    assert.equal(merged.transcriptCount, 2);
+
+    // Re-merging updated snapshot of sub-1 is idempotent (replaces prior snapshot, zero double-count)
+    fs.appendFileSync(
+      sub1Path,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        model: 'gemini-4-neon-medium',
+        input_tokens: 2000,
+        cache_read_tokens: 8000,
+        cache_creation_tokens: 0,
+        output_tokens: 400,
+        timestamp: '2026-12-11T12:02:00.000Z',
+      }) + '\n',
+      'utf8'
+    );
+    const sub1Updated = readTranscriptUsage(sub1Path);
+    merged = mergeTranscriptUsage(merged, {
+      usage: sub1Updated,
+      transcriptKey: 'sub:sub-1',
+      sessionId: 'sub-1',
+      isSubagent: true,
+      agent: 'itachi',
+      nowIso: '2026-12-11T12:02:05.000Z',
+    });
+    assert.equal(merged.totalInputTokens, 10000 + 6000);
+    assert.equal(merged.totalCacheReadTokens, 20000 + 14000);
+    assert.equal(merged.totalCacheCreationTokens, 500 + 250);
+    assert.equal(merged.totalOutputTokens, 1000 + 1200);
+    assert.equal(merged.subagentTokens, 6000 + 14000 + 250 + 1200);
+    assert.equal(merged.steps, 3);
+    assert.equal(merged.model, 'gemini-4-neon-high');
+
+    // Merging a second lead session switches active context while keeping session-1 + subagent totals
+    merged = mergeTranscriptUsage(merged, {
+      usage: lead2Usage,
+      transcriptKey: 'session-2',
+      sessionId: 'session-2',
+      isSubagent: false,
+      agent: 'satoru',
+      nowIso: '2026-12-11T12:05:05.000Z',
+    });
+    assert.equal(merged.model, 'claude-sonnet-5-5-medium');
+    assert.equal(merged.contextTokens, 5000 + 12000 + 1500);
+    assert.equal(merged.contextWindow, 200_000);
+    assert.equal(merged.sessionId, 'session-2');
+    assert.equal(merged.totalInputTokens, 10000 + 6000 + 5000);
+    assert.equal(merged.totalCacheReadTokens, 20000 + 14000 + 12000);
+    assert.equal(merged.totalCacheCreationTokens, 500 + 250 + 1500);
+    assert.equal(merged.totalOutputTokens, 1000 + 1200 + 900);
+    assert.equal(merged.totalTokens, 21000 + 46000 + 2250 + 3100);
+    assert.equal(merged.transcriptCount, 3);
+    assert.equal(Object.keys(merged.byModel).length, 3);
+
+    console.log('PASS [7]: mergeTranscriptUsage aggregates lead + subagent + multi-session tokens idempotently');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+console.log('ALL TOKEN USAGE TESTS PASSED (7/7)');
